@@ -70,6 +70,7 @@ void Pub::setup()
 {
     records.resize(plan.records_bytes);
     slots = std::make_unique<SourceSlot[]>(plan.slot_count);
+    log.bytes = plan.log_bytes;
     if(limits.gpu >= 0)
     {
         std::vector<GpuEvent> events(plan.slot_count);
@@ -94,8 +95,41 @@ void Pub::setup()
 }
 bool Pub::next_posted() const
 {
-    return slots_routed < slots_granted &&
+    return !route_blocked && slots_routed < routable() &&
            slots[order[slots_routed % plan.slot_count]].posted.load();
+}
+// A log's devices write `order` as they claim; `claims`, stored after, says how far it is
+// written.
+std::uint64_t Pub::routable() const
+{
+    return log.bytes ? log.claims.load(std::memory_order_acquire) : slots_granted;
+}
+// Frees the log oldest first: a frame still being sent holds back the ones routed after it.
+bool Pub::release_log()
+{
+    if(!log.bytes || slots_released == slots_routed)
+        return false;
+    std::uint64_t released = 0;
+    auto first = slots_released;
+    for(; slots_released < slots_routed; ++slots_released)
+    {
+        auto &slot = slots[order[slots_released % plan.slot_count]];
+        if(slot.sends || slot.routing)
+            break;
+        slot.in_log = false;
+        released = slot.publication.log_end;
+    }
+    if(slots_released == first)
+        return false;
+    bool waiting;
+    {
+        std::lock_guard lock(log.m);
+        log.released = released;
+        waiting = log.waiting.load() != 0;
+    }
+    if(waiting)
+        log.room.notify_all();
+    return true;
 }
 bool Pub::quiet() const
 {
@@ -132,6 +166,59 @@ int Pub::find_row(std::uint64_t session) const
             return int(row_index);
     return -1;
 }
+int Pub::take_slot(Deadline deadline, std::optional<std::uint64_t> bytes)
+{
+    auto done = [&] { return phase.load() >= Phase::Finishing || closed(); };
+    int slot_index = grants.pop_until(deadline, done);
+    if(slot_index < 0 || !log.bytes)
+        return slot_index;
+    return claim(slot_index, bytes.value_or(plan.sizes.frame_bytes), deadline) ? slot_index : -1;
+}
+// Claim order is routing order. A slot that gets no room by the deadline still takes its place in
+// that order, cancelled with no bytes, so that the loop takes it back.
+bool Pub::claim(std::uint32_t slot_index, std::uint64_t bytes, Deadline deadline)
+{
+    auto &publication = slots[slot_index].publication;
+    std::unique_lock lock(log.m);
+    if(!log.fits(bytes))
+    {
+        auto done = [&] { return log.fits(bytes) || phase.load() >= Phase::Finishing || closed(); };
+        log.waiting.fetch_add(1);
+        if(no_deadline(deadline))
+            log.room.wait(lock, done);
+        else
+            log.room.wait_until(lock, deadline, done);
+        log.waiting.fetch_sub(1);
+    }
+    bool room = log.fits(bytes);
+    auto start = room ? place(log.claimed, bytes, log.bytes) : log.claimed;
+    publication.source_offset = start % log.bytes;
+    publication.capacity = room ? bytes : 0;
+    log.claimed = start + publication.capacity;
+    publication.log_end = log.claimed;
+    auto claims = log.claims.load(std::memory_order_relaxed);
+    order[claims % plan.slot_count] = std::uint16_t(slot_index);
+    log.claims.store(claims + 1, std::memory_order_release);
+    lock.unlock();
+    if(!room)
+        cancel_slot(slot_index);
+    return room;
+}
+std::uint64_t Pub::capacity(std::uint32_t slot_index) const
+{
+    return log.bytes ? slots[slot_index].publication.capacity : plan.sizes.frame_bytes;
+}
+// The finisher stores the phase or `stopping` first. A device that read it before then waits by
+// the time this lock is taken, so the notify reaches it.
+void Pub::wake_device()
+{
+    grants.signal();
+    if(log.bytes)
+    {
+        std::lock_guard lock(log.m);
+    }
+    log.room.notify_all();
+}
 std::span<std::byte> Pub::payload(std::uint32_t slot_index)
 {
     if(limits.gpu >= 0)
@@ -139,8 +226,9 @@ std::span<std::byte> Pub::payload(std::uint32_t slot_index)
     if(limits.lend_source)
         throw std::logic_error("a lent ring's slot has no memory: publish_from a lent buffer");
     assert(slot_index < plan.slot_count);
-    return {source_at(std::uint64_t(slot_index) * plan.sizes.frame_bytes),
-            std::size_t(plan.sizes.frame_bytes)};
+    auto offset = log.bytes ? slots[slot_index].publication.source_offset
+                            : std::uint64_t(slot_index) * plan.sizes.frame_bytes;
+    return {source_at(offset), std::size_t(capacity(slot_index))};
 }
 void *Pub::gpu_payload(std::uint32_t slot_index, GpuStream stream)
 {
@@ -175,9 +263,10 @@ void Pub::publish_slot(std::uint32_t slot_index, std::optional<std::uint64_t> ti
     if(bytes.has_value() != plan.sizes.opaque)
         throw std::logic_error(plan.sizes.opaque ? "an opaque stream publishes with publish_bytes"
                                                  : "publish_bytes needs an opaque stream");
-    if(bytes && (!*bytes || *bytes > plan.sizes.frame_bytes))
-        throw std::invalid_argument(std::format("a frame of {} bytes; an opaque frame has 1 to {}",
-                                                *bytes, plan.sizes.frame_bytes));
+    if(auto most = capacity(slot_index); bytes && (!*bytes || *bytes > most))
+        throw std::invalid_argument(std::format(
+            "a frame of {} bytes; {} 1 to {}", *bytes,
+            most == plan.sizes.frame_bytes ? "an opaque frame has" : "this slot holds", most));
     auto &slot = slots[slot_index];
     auto &publication = slot.publication;
     if(limits.gpu >= 0 && !publication.gpu_accessed)
@@ -187,7 +276,9 @@ void Pub::publish_slot(std::uint32_t slot_index, std::optional<std::uint64_t> ti
         timestamp.value_or(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                std::chrono::system_clock::now().time_since_epoch())
                                .count());
-    publication.source_offset = std::uint64_t(buffer.value_or(slot_index)) * plan.sizes.frame_bytes;
+    if(!log.bytes)
+        publication.source_offset =
+            std::uint64_t(buffer.value_or(slot_index)) * plan.sizes.frame_bytes;
     publication.done = std::move(done);
     if(publication.gpu_accessed)
         gpu_runtime()->record(slot.event, publication.gpu_stream);
@@ -506,8 +597,9 @@ bool Pub::route_pass(std::int64_t now)
 {
     if(phase.load() >= Phase::Finishing)
         unissue_grants();
+    route_blocked.reset();
     bool work = false;
-    while(slots_routed < slots_granted && route_next(now))
+    while(slots_routed < routable() && route_next(now))
         work = true;
     if(phase.load() == Phase::Finishing && slots_routed == slots_granted)
         phase.end();
@@ -529,14 +621,27 @@ bool Pub::route_next(std::int64_t now)
         return false;
     if(source == GpuEventState::Failed)
         fail_source(slot);
+    PubRow *puller = nullptr;
+    if(!slot.publication.cancel)
+    {
+        if(!checks_room_on_route())
+            puller = pull.route(*this);
+        else if(auto waits_for = admit(slot, puller))
+        {
+            route_blocked = waits_for;
+            route_blocked_bytes = slot.publication.payload_bytes;
+            return false;
+        }
+    }
     slot.posted.store(false, std::memory_order_relaxed);
     slot.granted = false;
+    slot.in_log = log.bytes != 0;
     if(slot.publication.cancel)
     {
         ++slots_routed; // it uses no frame index, and goes to nobody
         return true;
     }
-    auto to = recipients(slot, now);
+    auto to = recipients(slot, puller, now);
     ++slots_routed;
     route_frame(slot_index, to, now);
     return true;
@@ -594,9 +699,9 @@ void Pub::send_ends()
 }
 bool Pub::grant_pass()
 {
+    bool work = release_log();
     if(phase.load() != Phase::Started)
-        return false;
-    bool work = false;
+        return work;
     blocked.reset();
     for(;;)
     {
@@ -604,7 +709,7 @@ bool Pub::grant_pass()
         for(std::uint32_t i = 0; i < plan.slot_count; ++i)
         {
             auto candidate = (scan + i) % plan.slot_count;
-            if(slots[candidate].state() == SlotState::Free)
+            if(slots[candidate].state() == SlotState::Free && !slots[candidate].in_log)
             {
                 slot_index = candidate;
                 scan = (candidate + 1) % plan.slot_count;
@@ -620,7 +725,8 @@ bool Pub::grant_pass()
         // slot. It is cleared before the push, which hands the slot to the device.
         slots[slot_index].publication = {};
         slots[slot_index].granted = true;
-        order[slots_granted % plan.slot_count] = slot_index;
+        if(!log.bytes) // a log's devices put their slots in order as they claim
+            order[slots_granted % plan.slot_count] = slot_index;
         grants.push(slot_index);
         ++slots_granted;
         work = true;
@@ -680,14 +786,19 @@ bool Pub::retire_pass(std::int64_t now)
     }
     return work;
 }
-// The row the device is waiting for, if it is waiting: it has taken every grant, and the last
-// grant pass stopped at this row although a slot was free. That is the pressure Health reports.
+// The row the device is waiting for, if it is waiting: it has taken every grant, or the log has
+// no room for a frame of the maximum, and the last grant pass stopped at this row although a slot
+// was free, or the next frame to route waits for it. That is the pressure Health reports.
 // An idle device has a grant to take, and after finish() the device waits for no grant.
+// A frame waiting to be routed holds a finishing instance too: until it is routed, the instance
+// cannot end.
 std::optional<std::uint32_t> Pub::pressure_row() const
 {
-    if(phase.load() != Phase::Started || !grants.empty())
+    if(route_blocked && phase.load() == Phase::Finishing)
+        return route_blocked;
+    if(phase.load() != Phase::Started || (!grants.empty() && !log.full(plan.sizes.frame_bytes)))
         return {};
-    return blocked;
+    return blocked ? blocked : route_blocked;
 }
 // Eviction counts only while the device waits, for the rows that hold that pressure (blocks).
 void Pub::timer_pass(std::int64_t now)
@@ -732,7 +843,7 @@ void Pub::publish_health()
     observation.pressure_from = pressure ? rows[*pressure].ordinal : 0;
     for(const auto &slot : std::span(slots.get(), plan.slot_count))
     {
-        observation.slots_free += slot.state() == SlotState::Free;
+        observation.slots_free += slot.state() == SlotState::Free && !slot.in_log;
         observation.slots_held += slot.state() == SlotState::Granted;
     }
     observation.memory_hooks = engine->memory_hooks;

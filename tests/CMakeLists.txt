@@ -20,6 +20,10 @@ add_ucx_test(test_opaque transport/test_opaque.cpp ucx)
 add_ucx_test(test_pull transport/test_pull.cpp ucx)
 add_ucx_test(test_instances transport/test_instances.cpp ucx)
 add_ucx_test(test_delivery transport/test_delivery.cpp ucx)
+# Not a test: an EIGER2 16M stream played through one publisher, run by hand.
+add_executable(playout_eiger transport/playout_eiger.cpp)
+target_include_directories(playout_eiger PRIVATE "${PROJECT_SOURCE_DIR}/src/transport" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(playout_eiger PRIVATE tango-ucx-transport nlohmann_json::nlohmann_json)
 
 add_executable(fixture_device tango/fixture_device.cpp)
 target_link_libraries(fixture_device PRIVATE tango-ucx)

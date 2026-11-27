@@ -75,7 +75,7 @@ std::size_t Slot::payload_bytes() const
 {
     if(!active_ || !state_)
         throw std::logic_error("payload_bytes needs an active source slot");
-    return state_->plan.sizes.frame_bytes;
+    return state_->capacity(index_);
 }
 void Slot::publish_bytes(std::size_t bytes, std::optional<std::uint64_t> timestamp) &&
 {
@@ -133,9 +133,23 @@ std::optional<Slot> Publisher::acquire(Deadline deadline)
     auto pub = p_ ? p_->instance() : nullptr;
     if(!pub || pub->phase.load() >= transport::Phase::Finishing)
         return {};
-    int slot_index = pub->grants.pop_until(
-        deadline,
-        [&] { return pub->phase.load() >= transport::Phase::Finishing || pub->closed(); });
+    int slot_index = pub->take_slot(deadline, {});
+    if(slot_index < 0)
+        return {};
+    return Slot(std::move(pub), slot_index);
+}
+std::optional<Slot> Publisher::acquire(Deadline deadline, std::size_t bytes)
+{
+    auto pub = p_ ? p_->instance() : nullptr;
+    if(pub && !pub->log.bytes)
+        throw std::logic_error(
+            "acquire with a size needs an opaque stream whose host source ring is not lent");
+    if(pub && (!bytes || bytes > pub->plan.sizes.frame_bytes))
+        throw std::invalid_argument(std::format("a frame of {} bytes; an opaque frame has 1 to {}",
+                                                bytes, pub->plan.sizes.frame_bytes));
+    if(!pub || pub->phase.load() >= transport::Phase::Finishing)
+        return {};
+    int slot_index = pub->take_slot(deadline, bytes);
     if(slot_index < 0)
         return {};
     return Slot(std::move(pub), slot_index);
@@ -176,7 +190,7 @@ void Publisher::finish()
     if(auto pub = p_ ? p_->instance() : nullptr)
     {
         pub->phase.finish();
-        pub->grants.signal();
+        pub->wake_device();
         p_->poke();
     }
 }

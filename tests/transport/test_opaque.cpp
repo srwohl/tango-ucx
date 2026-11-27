@@ -145,11 +145,47 @@ TEST_CASE("an opaque frame of zero bytes or over the maximum is refused, and the
     CHECK(batch->index(0) == 0); // the refusals used no frame index
     CHECK((batch->payload(0).size() == 1 && batch->payload(0)[0] == std::byte{0x42}));
 
+    auto sized = publisher.acquire(test::deadline(), 100);
+    REQUIRE(sized);
+    CHECK((sized->payload().size() == 100 && sized->payload_bytes() == 100));
+    CHECK_THROWS_AS(std::move(*sized).publish_bytes(101), std::invalid_argument);
+    CHECK_THROWS_AS(publisher.acquire(test::deadline(), 0), std::invalid_argument);
+    CHECK_THROWS_AS(publisher.acquire(test::deadline(), 4097), std::invalid_argument);
+    sized->payload()[99] = std::byte{0x43};
+    std::move(*sized).publish_bytes(100);
+    batch = sub.read(test::deadline());
+    REQUIRE(batch);
+    CHECK((batch->index(0) == 1 && batch->payload(0).size() == 100 &&
+           batch->payload(0)[99] == std::byte{0x43}));
+
     Publisher array(test::small_description(), limits());
     array.ucx_start();
     auto fixed = array.acquire(test::deadline());
     REQUIRE(fixed);
     CHECK_THROWS_AS(std::move(*fixed).publish_bytes(128), std::logic_error);
+    CHECK_THROWS_AS(array.acquire(test::deadline(), 128), std::logic_error);
+}
+
+TEST_CASE("a slot acquired with a size takes only those bytes of the source, and gives them back "
+          "when it is dropped")
+{
+    constexpr std::size_t bytes = 16 << 10;
+    Publisher publisher(test::opaque_description(), limits());
+    publisher.ucx_start();
+    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    auto hold = [&](bool sized)
+    {
+        std::vector<Slot> slots;
+        while(auto slot = sized ? publisher.acquire(brief(), bytes) : publisher.acquire(brief()))
+            slots.push_back(std::move(*slot));
+        return slots.size();
+    };
+    auto plain = hold(false);
+    auto small = hold(true);
+    INFO(plain << " slots of the maximum, " << small << " of " << bytes << " bytes");
+    CHECK(plain >= 16ull * 4); // the budget is 16 MiB, the maximum 64 KiB
+    CHECK(small > 3 * plain);
+    CHECK(hold(true) == small); // each hold dropped its slots, and their bytes came back
 }
 
 TEST_CASE("an array batch gives each frame's bytes too")
@@ -298,25 +334,35 @@ TEST_CASE("a held batch keeps its bytes while frames of other lengths fill the p
     REQUIRE(test::publish_opaque(publisher, 50'000, 0));
     auto held = sub.read(test::deadline());
     REQUIRE(held);
-    std::uint64_t sent = 1, bytes = 50'000;
-    for(; test::publish_opaque(publisher, length(sent), sent, soon()); ++sent)
-        bytes += length(sent);
-    // The device waits for bytes: within two frames of the maximum and one wrap of a full ring.
-    CHECK((bytes > ring - 3 * (64 << 10) && bytes <= ring));
+    std::uint64_t sent = 1;
+    while(test::publish_opaque(publisher, length(sent), sent, soon()))
+        ++sent;
+    // The frames that do not fit the ring wait in the source slots, and the device waits once
+    // they hold every slot.
     Health h;
     CHECK(test::eventually([&] { return (h = publisher.health()).pressure; }));
-    CHECK((h.pressure_from == 1 && h.slots_free > 0));
+    CHECK((h.pressure_from == 1 && h.slots_free == 0));
     CHECK(test::first_row(publisher, "room") == 0);
-    for(std::uint64_t i = 1; i < sent; ++i)
+    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    std::uint64_t arrived = 1, bytes = 50'000;
+    while(auto batch = sub.read(brief()))
+    {
+        CHECK(test::is_opaque_frame(*batch, 0, length(arrived), arrived));
+        bytes += length(arrived++);
+    }
+    // The ring is full to within the next frame and its wrap, and every later batch is released
+    // but nothing is credited past the held one.
+    CHECK(arrived < sent);
+    CHECK((bytes > ring - 2 * (64 << 10) && bytes <= ring));
+    CHECK_FALSE(test::publish_opaque(publisher, 1, sent, brief()));
+    CHECK(test::is_opaque_frame(*held, 0, 50'000, 0));
+    held.reset();
+    for(; arrived < sent; ++arrived)
     {
         auto batch = sub.read(test::deadline());
         REQUIRE(batch);
-        CHECK(test::is_opaque_frame(*batch, 0, length(i), i));
+        REQUIRE(test::is_opaque_frame(*batch, 0, length(arrived), arrived));
     }
-    // Every later batch is released, and nothing is credited past the held one.
-    CHECK_FALSE(test::publish_opaque(publisher, 1, sent, soon()));
-    CHECK(test::is_opaque_frame(*held, 0, 50'000, 0));
-    held.reset();
     for(auto end = sent + 8 * ring / (64 << 10); sent < end; ++sent) // about four laps
     {
         REQUIRE(test::publish_opaque(publisher, length(sent), sent));
@@ -527,26 +573,54 @@ TEST_CASE("a 256 MiB packed ring holds several hundred frames of about 300 KiB u
     auto [sub, ring] = open(publisher, true, options(256ull << 20));
     auto bytes = [](std::uint64_t i) { return std::size_t((280 << 10) + i % 41 * 1000); };
     std::vector<Batch> held;
-    for(std::uint64_t i = 0; test::publish_opaque(publisher, bytes(i), i, soon()); ++i)
-    {
-        auto batch = sub.read(test::deadline());
-        REQUIRE(batch);
+    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    std::uint64_t published = 0;
+    for(; test::publish_opaque(publisher, bytes(published), published, soon()); ++published)
+        if(auto batch = sub.read(brief()))
+            held.push_back(std::move(*batch));
+    while(auto batch = sub.read(brief()))
         held.push_back(std::move(*batch));
-    }
     INFO("a ring of " << ring << " bytes held " << held.size() << " frames");
-    CHECK(held.size() > 750); // slots of the maximum would hold 28
+    CHECK(held.size() > 750);       // slots of the maximum would hold 28
+    CHECK(published > held.size()); // the rest wait in the source slots
     CHECK(test::eventually([&] { return publisher.health().pressure; }));
     for(std::uint64_t i = 0; i < held.size(); ++i)
         REQUIRE(test::is_opaque_frame(held[i], 0, bytes(i), i));
 }
 
-TEST_CASE("an opaque stream's plans: slots of the maximum at the source, a packed ring to receive")
+TEST_CASE("an opaque stream's plans: a log at the source, a packed ring to receive")
 {
     using namespace TangoUcx::transport;
     auto d = test::opaque_description(9ull << 20);
     auto p = plan_publisher(d, {.budget = 64ull << 20, .max_sessions = 1}, 256, 4096);
+    auto lent = plan_publisher(d, {.budget = 64ull << 20, .max_sessions = 1, .lend_source = true},
+                               256, 4096);
     CHECK((p.sizes.opaque && p.sizes.frame_bytes == 9ull << 20));
-    CHECK(p.source_bytes == p.slot_count * (9ull << 20));
+    CHECK(lent.source_bytes == lent.slot_count * (9ull << 20)); // a lent ring keeps its buffers
+    CHECK((p.log_bytes == p.source_bytes && p.log_bytes >= lent.source_bytes));
+    CHECK(p.slot_count == 1024); // records for frames much smaller than the maximum
+    CHECK((p.charge <= 64ull << 20 && p.charge > (64ull << 20) - (1 << 20)));
+    for(auto budget : {29ull << 20, 30ull << 20, 37ull << 20}) // near the least: three frames
+    {
+        INFO("budget " << budget);
+        PublisherLimits l{.budget = budget, .max_sessions = 1};
+        l.lend_source = true;
+        bool slots = true;
+        std::uint64_t fixed_bytes = 0;
+        try
+        {
+            fixed_bytes = plan_publisher(d, l, 256, 4096).source_bytes;
+        }
+        catch(const std::invalid_argument &)
+        {
+            slots = false;
+        }
+        l.lend_source = false;
+        if(!slots)
+            CHECK_THROWS_AS(plan_publisher(d, l, 256, 4096), std::invalid_argument);
+        else
+            CHECK(plan_publisher(d, l, 256, 4096).log_bytes >= fixed_bytes);
+    }
     SubscriptionOptions o;
     o.batch = 100;
     auto s = plan_subscription({d, limits(), 1}, true, o, 256);
@@ -564,4 +638,139 @@ TEST_CASE("an opaque stream's plans: slots of the maximum at the source, a packe
     CHECK_THROWS_WITH(sizes_of(d), Catch::Matchers::ContainsSubstring("has no shape"));
     CHECK_THROWS_WITH(sizes_of(test::opaque_description((1ull << 31) + 1)),
                       Catch::Matchers::ContainsSubstring("over 2 GiB"));
+}
+
+TEST_CASE("slots the device holds take no room in a packed ring until they are published")
+{
+    constexpr std::uint64_t held = 16, bytes = 1000;
+    Publisher publisher(test::opaque_description(), limits());
+    auto [sub, ring] = open(publisher, true, options(512 << 10));
+    REQUIRE(ring < held * (64 << 10)); // the maximum for each would not fit
+    publisher.ucx_start();
+    std::vector<Slot> slots;
+    for(std::uint64_t i = 0; i < held; ++i)
+    {
+        auto slot = publisher.acquire(soon());
+        REQUIRE(slot);
+        slots.push_back(std::move(*slot));
+    }
+    for(std::uint64_t i = 0; i < held; ++i)
+    {
+        auto payload = slots[i].payload();
+        for(std::size_t b = 0; b < bytes; ++b)
+            payload[b] = test::opaque_byte(i, b);
+        std::memcpy(slots[i].fields().data(), &i, sizeof(i));
+        std::move(slots[i]).publish_bytes(bytes, i);
+    }
+    for(std::uint64_t i = 0; i < held; ++i)
+    {
+        auto batch = sub.read(test::deadline());
+        REQUIRE(batch);
+        CHECK(test::is_opaque_frame(*batch, 0, bytes, i));
+    }
+}
+
+TEST_CASE("several producers, random lengths, slots of the maximum and of the length, and batches "
+          "released in any order: an every subscriber gets each frame once, whole and in frame "
+          "order, and a latest one whole frames only")
+{
+    constexpr std::uint64_t producers = 4, frames = 3000;
+    // Mostly small, one in four the maximum.
+    auto length_of = [](std::uint64_t seed)
+    {
+        auto h = (seed + 1) * 0x9e3779b97f4a7c15ull;
+        return std::size_t(h >> 62 ? 1 + (h >> 20) % (8 << 10) : 64 << 10);
+    };
+    auto seed_of = [](const Batch &batch, std::size_t i)
+    { return wire::get64(static_cast<const std::byte *>(batch.records()) + i * 24 + 8); };
+    auto intact = [&](const Batch &batch)
+    {
+        for(std::size_t i = 0; i < batch.frames(); ++i)
+            if(!test::is_opaque_frame(batch, i, length_of(seed_of(batch, i)), seed_of(batch, i)))
+                return false;
+        return true;
+    };
+    auto brief = [] { return Deadline::clock::now() + 50ms; };
+    Publisher publisher(test::opaque_description(), limits(2));
+    auto [every, ring] = open(publisher, true, options(384 << 10, 4));
+    auto latest = test::subscribe(publisher, false, options(1 << 20));
+    publisher.ucx_start();
+
+    std::atomic<bool> latest_ok{true};
+    std::atomic<std::uint64_t> latest_frames{0};
+    std::jthread viewer(
+        [&](std::stop_token stop)
+        {
+            while(!stop.stop_requested() && !latest.outcome())
+                if(auto batch = latest.read(brief()))
+                {
+                    latest_ok = latest_ok && intact(*batch);
+                    latest_frames += batch->frames();
+                }
+        });
+    // A device waits while the subscriber holds the ring, so each retries its frame.
+    std::atomic<std::uint64_t> seeds{0};
+    std::vector<std::jthread> devices;
+    for(std::uint64_t p = 0; p < producers; ++p)
+        devices.emplace_back(
+            [&](std::stop_token stop)
+            {
+                for(std::uint64_t seed; (seed = seeds++) < frames;)
+                    while(!stop.stop_requested() &&
+                          !test::publish_opaque(publisher, length_of(seed), seed, brief(),
+                                                seed % 2 != 0))
+                    {
+                    }
+            });
+
+    std::mt19937_64 random(11);
+    std::deque<Batch> held;
+    std::vector<bool> seen(frames);
+    std::uint64_t next_index = 0;
+    bool whole = true;
+    auto until = Deadline::clock::now() + 60s;
+    while(next_index < frames)
+    {
+        REQUIRE(Deadline::clock::now() < until);
+        auto batch = every.read(brief());
+        if(!batch)
+        {
+            // The held batches may fill the ring: the oldest pins it, so release that one.
+            REQUIRE_FALSE(every.outcome());
+            if(!held.empty())
+            {
+                whole = whole && intact(held.front());
+                held.pop_front();
+            }
+            continue;
+        }
+        for(std::size_t i = 0; i < batch->frames(); ++i)
+        {
+            auto seed = seed_of(*batch, i);
+            REQUIRE(seed < frames);
+            REQUIRE_FALSE(seen[seed]);
+            seen[seed] = true;
+            REQUIRE(batch->index(i) == next_index++);
+        }
+        whole = whole && intact(*batch);
+        held.push_back(std::move(*batch));
+        while(held.size() > random() % 6)
+        {
+            auto victim = held.begin() + std::ptrdiff_t(random() % held.size());
+            whole = whole && intact(*victim);
+            held.erase(victim);
+        }
+    }
+    for(const auto &batch : held)
+        whole = whole && intact(batch);
+    held.clear();
+    devices.clear();
+    publisher.finish();
+    CHECK_FALSE(every.read(test::deadline()));
+    CHECK(every.outcome() == Outcome::End);
+    viewer.join();
+    CHECK(whole);
+    CHECK(latest_ok);
+    INFO("the latest subscriber took " << latest_frames << " of " << frames);
+    CHECK(latest_frames > 0);
 }

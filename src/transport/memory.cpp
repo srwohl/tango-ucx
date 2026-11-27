@@ -144,12 +144,31 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
                     sizeof(std::uint64_t) + sizeof(std::uint16_t), l.gpu >= 0 ? 64ull : 0ull});
     auto fixed = add({k_pub_fixed, PublisherOperations::control_bytes(p.row_count, p.op_stride),
                       k_region_charge});
-    auto fits = l.budget > fixed ? (l.budget - fixed) / per : 0;
-    p.slot_count = std::uint32_t(std::min<std::uint64_t>(fits, k_max_source_slots));
-    if(p.slot_count < p.row_count + 2)
+    auto room = l.budget > fixed ? l.budget - fixed : 0;
+    auto fits = room / per;
+    if(std::min<std::uint64_t>(fits, k_max_source_slots) < p.row_count + 2)
         throw std::invalid_argument(
             std::format("budget {} holds {} source slots of {} bytes; {} sessions need {}",
                         l.budget, fits, per, p.row_count, p.row_count + 2));
+    if(p.sizes.opaque && !l.lend_source && l.gpu < 0)
+    {
+        // A log (SourceLog): the budget less the tables, which are sized for frames of 1/256 of
+        // the maximum and take at most an eighth of the budget, as a packed receive ring's are.
+        // The log still holds as many frames of the maximum as fixed slots would.
+        auto table = per - p.sizes.frame_bytes;
+        auto most = std::min<std::uint64_t>(
+            (room - mul(p.row_count + 2, p.sizes.frame_bytes)) / table, k_max_source_slots);
+        p.slot_count = std::uint32_t(std::clamp<std::uint64_t>(
+            std::min(room / add({table, p.sizes.frame_bytes / 256, 1}), room / mul(8, table)),
+            p.row_count + 2, most));
+        p.log_bytes = room - p.slot_count * table;
+        p.source_bytes = p.log_bytes;
+        p.records_bytes = mul(p.slot_count, p.sizes.record_stride);
+        p.ops_bytes = mul(mul(p.slot_count, p.row_count), p.op_stride);
+        p.charge = add({fixed, mul(p.slot_count, table), p.log_bytes});
+        return p;
+    }
+    p.slot_count = std::uint32_t(std::min<std::uint64_t>(fits, k_max_source_slots));
     p.source_bytes = mul(p.slot_count, p.sizes.frame_bytes);
     p.records_bytes = mul(p.slot_count, p.sizes.record_stride);
     p.ops_bytes = mul(mul(p.slot_count, p.row_count), p.op_stride);

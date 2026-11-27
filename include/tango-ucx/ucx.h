@@ -133,7 +133,7 @@ class Slot
     void *gpu_payload(GpuStream);
     std::size_t payload_bytes() const; // capacity of the source slot
     void publish(std::optional<std::uint64_t> timestamp_ns = {}) &&;
-    // An opaque frame of 1 to max_payload_bytes bytes; a refused length leaves the slot held.
+    // An opaque frame of 1 to payload_bytes() bytes; a refused length leaves the slot held.
     void publish_bytes(std::size_t bytes, std::optional<std::uint64_t> timestamp_ns = {}) &&;
     // A lent ring's slot has no memory of its own: it is published from the device's buffer
     // `buffer` of Publisher::lent_ring, of `bytes` for an opaque stream. `done` runs on the
@@ -177,6 +177,9 @@ class Publisher
     // True when the instance is started, also by an earlier call.
     bool ucx_start(std::uint32_t every, Deadline);
     std::optional<Slot> acquire(Deadline);
+    // An opaque stream's slot of `bytes`, 1 to max_payload_bytes: it takes only those bytes of the
+    // source ring, where acquire(Deadline) takes the maximum. A lent or GPU source ring refuses it.
+    std::optional<Slot> acquire(Deadline, std::size_t bytes);
     void finish();
     Health health() const;
     Description description() const; // the active instance's; throws when there is none

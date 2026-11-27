@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -72,6 +73,8 @@ struct SourceSlot
         // Where the payload is sent from: the slot's own memory, or a lent ring's buffer, which
         // `done` hands back to the device once the frame's last send completes.
         std::uint64_t source_offset = 0;
+        // In a log: the bytes claimed, and the log position where the claim ends.
+        std::uint64_t capacity = 0, log_end = 0;
         std::function<void()> done;
         bool gpu_accessed = false; // the device wrote the payload through gpu_payload
         GpuStream gpu_stream;      // on this stream
@@ -85,6 +88,7 @@ struct SourceSlot
     bool granted = false;
     std::uint32_t sends = 0; // sends of its frame in flight
     bool routing = false;    // its frame is being sent to its recipients: `done` waits
+    bool in_log = false;     // routed, and its bytes not yet released: it is not granted again
     GpuEvent event;          // made at setup: the device records it, and the loop polls it
 
     SlotState state() const
@@ -92,6 +96,35 @@ struct SourceSlot
         if(granted)
             return SlotState::Granted;
         return sends ? SlotState::Sending : SlotState::Free;
+    }
+};
+// An opaque stream's host source ring, unless it is lent. The device claims each frame's bytes as
+// it acquires the slot, end to end in claim order; the loop routes the frames in that order and
+// releases them oldest first, so a claim never ends more than `bytes` past the start of the
+// oldest frame still in use. A claim that does not fit before the end of the log starts at its
+// beginning, and the bytes skipped are the claim's.
+struct SourceLog
+{
+    std::uint64_t bytes = 0; // fixed at setup; 0 when each slot has memory of its own
+    // Under m. Both positions only increase: where the last claim ends, and where the frames
+    // still in use begin.
+    mutable std::mutex m;
+    std::condition_variable room; // the loop releases bytes, or the instance finishes
+    std::uint64_t claimed = 0, released = 0;
+    // Written under m, read by the loop: the claims made, which the loop routes in order, and
+    // the devices that wait for room, which is pressure as an empty grant ring is.
+    std::atomic<std::uint64_t> claims{0};
+    std::atomic<std::uint32_t> waiting{0};
+
+    bool fits(std::uint64_t frame) const
+    {
+        return place(claimed, frame, bytes) + frame - released <= bytes;
+    }
+    // A device waits, or would for a frame of `most`: as an empty grant ring, that is pressure.
+    bool full(std::uint64_t most) const
+    {
+        std::lock_guard lock(m);
+        return bytes && (waiting.load() || !fits(most));
     }
 };
 // A session's receive ring, as the publisher keeps account of it. The publisher keeps two
@@ -366,12 +399,15 @@ class PullSet
     // changes nothing.
     PubRow *holder(Pub &, std::uint64_t frame_index) const;
     // Gives the range of a frame index, untaken or left by its puller, to the next puller that
-    // can take it, and returns that puller.
-    PubRow *take_range(Pub &, std::uint64_t frame_index);
+    // can take it, and returns that puller. `bytes` is the frame's size when room is checked on
+    // routing, 0 when it is checked on granting.
+    PubRow *take_range(Pub &, std::uint64_t frame_index, std::uint64_t bytes = 0);
     // Room for the next grant, or the row the device waits for.
     std::optional<std::uint32_t> reserve(Pub &);
     // The puller of the next published slot to route, before the slot is counted as routed.
     PubRow *route(Pub &);
+    // On routing a frame of `bytes`: its puller in `puller`, or the row it waits for.
+    std::optional<std::uint32_t> admit(Pub &, std::uint64_t bytes, PubRow *&puller);
     // The pullers whose End must wait.
     RowSet end_waits(const Pub &) const;
     // The grants not yet routed whose frame index lies in a range the row holds.
@@ -397,7 +433,8 @@ class PullSet
         return frame_index / range_frames_ % range_pullers_.size();
     }
     std::uint64_t granted_in_range(const Pub &, std::uint64_t frame_index) const;
-    bool can_take_range(const Pub &, std::uint32_t row, bool untaken, std::uint64_t granted) const;
+    bool can_take_range(const Pub &, std::uint32_t row, bool untaken, std::uint64_t granted,
+                        std::uint64_t bytes) const;
 };
 // The sessions a published frame is sent to, and the latest sessions that skip it.
 struct Recipients
@@ -510,6 +547,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     // finish and begin wake a device that waits. acquire sleeps on the queue; nobody polls a
     // grant fd.
     IndexRing grants{IndexRing::Fd::None};
+    SourceLog log;
     // The loop writes them, and health() and the Ucx commands read them.
     HealthCopy<Observation> health_copy;
     HealthCopy<Topology> topology_copy;
@@ -525,9 +563,13 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     LatestSessions latest;
     PullSet pull;
     std::uint64_t slots_granted = 0, slots_routed = 0, next_frame_index = 0, skipped = 0;
+    std::uint64_t slots_released = 0; // in a log: the routed slots whose bytes are released
     std::uint32_t scan = 0, failed_every = 0, ordinals = 0;
     // The row the last grant pass stopped at: a slot was free, and this row had no room for it.
     std::optional<std::uint32_t> blocked;
+    // An opaque stream's: the row the next frame to route waits for, and that frame's size.
+    std::optional<std::uint32_t> route_blocked;
+    std::uint64_t route_blocked_bytes = 0;
     Topology topology;
     std::int64_t last_topology_ns = 0;
     bool quarantined = false;
@@ -538,6 +580,10 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
 
     // On a device thread, for a slot it holds (Slot): they read the fixed fields, and write only
     // the slot and its record.
+    // A granted slot, or -1: in a log, with `bytes` claimed, or the most a frame may have.
+    int take_slot(Deadline, std::optional<std::uint64_t> bytes);
+    bool claim(std::uint32_t, std::uint64_t, Deadline);
+    std::uint64_t capacity(std::uint32_t) const;
     std::span<std::byte> payload(std::uint32_t);
     std::span<std::byte> fields(std::uint32_t);
     void *gpu_payload(std::uint32_t, GpuStream);
@@ -548,6 +594,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
 
     // On any thread: they read only fixed fields, and the engine's `stopping`.
     bool closed() const; // the publisher has stopped
+    void wake_device();  // ends a wait in take_slot, which then asks phase and closed again
     std::byte *source_at(std::uint64_t offset) const
     {
         return source_base + offset;
@@ -561,6 +608,8 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     // on_send and on_control, and the endpoint error and Credit handlers, which retire a session.
     void setup(); // once the source ring is set, before the instance is handed out
     bool next_posted() const;
+    std::uint64_t routable() const; // grants, or in a log the claims, the loop may route
+    bool release_log();
     // Nothing of this instance is being sent, nor can be: the device returned every slot it
     // acquired, every send completed and every ready session was sent End.
     bool quiet() const;
@@ -581,7 +630,14 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     RowSet device_holders() const;
     void join_delivery(std::uint32_t, const wire::OpenMessage &);
     bool leave_delivery(const PubRow &);
-    Recipients recipients(const SourceSlot &, std::int64_t now);
+    // An opaque stream's frames differ in size, so room for them is checked when each is routed,
+    // not when its slot is granted.
+    bool checks_room_on_route() const
+    {
+        return plan.sizes.opaque;
+    }
+    std::optional<std::uint32_t> admit(const SourceSlot &, PubRow *&puller);
+    Recipients recipients(const SourceSlot &, PubRow *puller, std::int64_t now);
     bool blocks(std::uint32_t, std::optional<std::uint32_t> pressure) const;
     std::optional<std::uint32_t> reserve_grant();
     bool has_room(const PubRow &) const;
