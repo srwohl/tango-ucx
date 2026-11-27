@@ -435,6 +435,31 @@ TEST_CASE("an opaque batch the packed ring cannot hold is cut when the ring is f
     CHECK(publisher.health().failed_every == 0);
 }
 
+TEST_CASE("after finish, an every session that frames wait for is not evicted, and gets them all")
+{
+    auto l = limits();
+    l.pressure_timeout = 300ms;
+    Publisher publisher(test::opaque_description(), l);
+    auto [sub, ring] = open(publisher, true, options(2ull << 20));
+    const std::uint64_t sent = 120; // more than the ring holds, less than the source
+    for(std::uint64_t i = 0; i < sent; ++i)
+        REQUIRE(test::publish_opaque(publisher, length(i), i));
+    REQUIRE(test::eventually([&] { return test::first_row(publisher, "room") == 0; }));
+    publisher.finish();
+    std::this_thread::sleep_for(1s); // past the pressure timeout
+    CHECK_FALSE(publisher.health().pressure);
+    for(std::uint64_t i = 0; i < sent; ++i)
+    {
+        auto batch = sub.read(test::deadline());
+        INFO("frame " << i << ", failure: " << sub.health().failure);
+        REQUIRE(batch);
+        REQUIRE(test::is_opaque_frame(*batch, 0, length(i), i));
+    }
+    CHECK_FALSE(sub.read(test::deadline()));
+    CHECK(sub.outcome() == Outcome::End);
+    CHECK(publisher.health().failed_every == 0);
+}
+
 TEST_CASE("an opaque batch is one run of bytes, cut where the packed ring wraps, and End follows "
           "the last")
 {

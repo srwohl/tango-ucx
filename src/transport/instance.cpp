@@ -790,12 +790,8 @@ bool Pub::retire_pass(std::int64_t now)
 // no room for a frame of the maximum, and the last grant pass stopped at this row although a slot
 // was free, or the next frame to route waits for it. That is the pressure Health reports.
 // An idle device has a grant to take, and after finish() the device waits for no grant.
-// A frame waiting to be routed holds a finishing instance too: until it is routed, the instance
-// cannot end.
 std::optional<std::uint32_t> Pub::pressure_row() const
 {
-    if(route_blocked && phase.load() == Phase::Finishing)
-        return route_blocked;
     if(phase.load() != Phase::Started || (!grants.empty() && !log.full(plan.sizes.frame_bytes)))
         return {};
     return blocked ? blocked : route_blocked;
