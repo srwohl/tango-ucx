@@ -101,7 +101,8 @@ _Avoid_: arm, go
 **Slot**:
 One frame-sized division of a ring. The device holds a source slot exclusively from
 acquiring it until it publishes it as a frame or cancels it. An opaque stream's source slot
-has the size of the largest frame, and the device says each frame's length when it publishes.
+has the size the device acquired it with, or else the largest frame's, and the device says each
+frame's length when it publishes.
 _Avoid_: slot handle, publication, cell
 
 **Lent ring**:
@@ -111,10 +112,19 @@ one of its buffers, and the publisher hands that buffer back once the frame's la
 completed. The device's own copy into a slot goes away.
 _Avoid_: zero copy, borrowed buffer, external memory
 
+**Source log**:
+An opaque stream's host source ring, unless it is lent. The device claims each frame's bytes
+when it acquires the slot, so frames lie end to end in claim order, which is the order they are
+routed in. Their bytes are released oldest first, once each frame's sends have completed. A slot
+acquired without a size claims the largest frame.
+_Avoid_: packed source ring, log buffer, term
+
 **Pressure**:
 The condition in which an every subscription has no room for another frame, or no puller of
 a set has room for a range, so the publisher refuses new slots and the device must wait,
-buffer or stop. A puller that is passed over applies none.
+buffer or stop. In an opaque stream the room is checked as each frame is routed: the frame waits
+for room in its sessions, the frames after it wait in the source, and the device waits once the
+source is full. A puller that is passed over applies none.
 _Avoid_: backpressure, stall, throttle
 
 **Skip**:
