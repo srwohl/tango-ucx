@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <future>
 #include <memory>
@@ -111,10 +112,13 @@ struct SourceLog
     mutable std::mutex m;
     std::condition_variable room; // the loop releases bytes, or the instance finishes
     std::uint64_t claimed = 0, released = 0;
-    // Written under m, read by the loop: the claims made, which the loop routes in order, and
-    // the devices that wait for room, which is pressure as an empty grant ring is.
+    // Under m: the claims that wait for room, in arrival order. Only the first may take room, so
+    // a large claim is not overtaken by smaller ones. Waiting is pressure, as an empty grant ring
+    // is.
+    std::deque<std::uint64_t> waiting;
+    std::uint64_t tickets = 0;
+    // Written under m, read by the loop: the claims made, which the loop routes in order.
     std::atomic<std::uint64_t> claims{0};
-    std::atomic<std::uint32_t> waiting{0};
 
     bool fits(std::uint64_t frame) const
     {
@@ -124,7 +128,7 @@ struct SourceLog
     bool full(std::uint64_t most) const
     {
         std::lock_guard lock(m);
-        return bytes && (waiting.load() || !fits(most));
+        return bytes && (!waiting.empty() || !fits(most));
     }
 };
 // A session's receive ring, as the publisher keeps account of it. The publisher keeps two

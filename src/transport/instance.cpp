@@ -125,7 +125,7 @@ bool Pub::release_log()
     {
         std::lock_guard lock(log.m);
         log.released = released;
-        waiting = log.waiting.load() != 0;
+        waiting = !log.waiting.empty();
     }
     if(waiting)
         log.room.notify_all();
@@ -180,17 +180,22 @@ bool Pub::claim(std::uint32_t slot_index, std::uint64_t bytes, Deadline deadline
 {
     auto &publication = slots[slot_index].publication;
     std::unique_lock lock(log.m);
-    if(!log.fits(bytes))
+    bool room = log.waiting.empty() && log.fits(bytes);
+    bool wake_next = false;
+    if(!room)
     {
-        auto done = [&] { return log.fits(bytes) || phase.load() >= Phase::Finishing || closed(); };
-        log.waiting.fetch_add(1);
+        auto ticket = log.tickets++;
+        log.waiting.push_back(ticket);
+        auto served = [&] { return log.waiting.front() == ticket && log.fits(bytes); };
+        auto done = [&] { return served() || phase.load() >= Phase::Finishing || closed(); };
         if(no_deadline(deadline))
             log.room.wait(lock, done);
         else
             log.room.wait_until(lock, deadline, done);
-        log.waiting.fetch_sub(1);
+        room = served();
+        log.waiting.erase(std::ranges::find(log.waiting, ticket));
+        wake_next = !log.waiting.empty(); // the next claim may fit now
     }
-    bool room = log.fits(bytes);
     auto start = room ? place(log.claimed, bytes, log.bytes) : log.claimed;
     publication.source_offset = start % log.bytes;
     publication.capacity = room ? bytes : 0;
@@ -200,6 +205,8 @@ bool Pub::claim(std::uint32_t slot_index, std::uint64_t bytes, Deadline deadline
     order[claims % plan.slot_count] = std::uint16_t(slot_index);
     log.claims.store(claims + 1, std::memory_order_release);
     lock.unlock();
+    if(wake_next)
+        log.room.notify_all();
     if(!room)
         cancel_slot(slot_index);
     return room;
