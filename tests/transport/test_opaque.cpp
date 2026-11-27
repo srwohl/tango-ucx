@@ -188,6 +188,26 @@ TEST_CASE("a slot acquired with a size takes only those bytes of the source, and
     CHECK(hold(true) == small); // each hold dropped its slots, and their bytes came back
 }
 
+TEST_CASE("a claim that waits for room is served before the claims that come after it")
+{
+    Publisher publisher(test::opaque_description(k_max), limits());
+    publisher.ucx_start();
+    constexpr std::size_t quarter = k_max / 4;
+    std::deque<Slot> held;
+    while(auto slot = publisher.acquire(soon(), quarter))
+        held.push_back(std::move(*slot));
+    std::optional<Slot> first;
+    std::jthread waits([&] { first = publisher.acquire(test::deadline(), k_max); });
+    // Nothing shows that the claim waits: the sleep only puts it first.
+    std::this_thread::sleep_for(100ms);
+    held.pop_front(); // room for a quarter, not for the maximum
+    CHECK_FALSE(publisher.acquire(Deadline::clock::now() + 300ms, quarter));
+    held.clear();
+    waits.join();
+    CHECK(first);
+    CHECK(publisher.acquire(test::deadline(), quarter));
+}
+
 TEST_CASE("an array batch gives each frame's bytes too")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
