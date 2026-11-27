@@ -289,7 +289,7 @@ stateDiagram-v2
     Ready: Frames are sent and Credit is received
     Pressure: Pressure
     Pressure: No room for another frame, every and pull only
-    Pressure: The device gets no slot, or an opaque frame waits to be routed
+    Pressure: The device gets no slot, or an opaque frame waits to be routed once the source is full
     Ended: Ended
     Ended: End (finished) was sent
     Ended: The row stays until the session is closed
@@ -398,7 +398,7 @@ stateDiagram-v2
     state "Sending" as Sending
 
     [*] --> Free
-    Free --> Granted: started, and the sessions have room (array) or the bytes are released (source log)
+    Free --> Granted: started, and in an array stream the sessions have room
     Granted --> Held: acquire
     Granted --> Free: finish
     Held --> Posted: publish
@@ -410,7 +410,8 @@ stateDiagram-v2
 ```
 
 Slots are routed in the order they were granted, or in a source log the order their bytes were
-claimed, so a slot posted early waits for the ones before it.
+claimed, so a slot posted early waits for the ones before it. A source log's slot is free again
+once its bytes are released, and the log releases them oldest first.
 
 A GPU source slot is written through `gpu_payload` on one GPU stream. Publishing or cancelling
 it records an event on that stream, and the slot is not routed until the event completes. An
