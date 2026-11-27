@@ -163,7 +163,7 @@ void Engine::begin(Description description)
     if(auto previous = instance())
     {
         previous->phase.finish();
-        previous->grants.signal();
+        previous->wake_device();
     }
     {
         std::lock_guard lock(begin_lock);
@@ -185,7 +185,7 @@ bool Engine::begin_pass(std::int64_t now)
     if(active && !making)
     {
         if(active->phase.finish())
-            active->grants.signal();
+            active->wake_device();
         if(!begin_since_ns)
             begin_since_ns = now;
         bool quiet = active->quiet();

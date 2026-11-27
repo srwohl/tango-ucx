@@ -118,13 +118,13 @@ inline std::byte opaque_byte(std::uint64_t seed, std::size_t i)
 {
     return std::byte(((seed + 1) * 0x9e3779b97f4a7c15ull + i * 0x100000001b3ull) >> 29);
 }
-// An opaque frame of `bytes` bytes made from `seed`, which is also its field and its timestamp.
-// False when the publisher granted no slot by the deadline.
+// An opaque frame of `bytes` bytes made from `seed`, which is also its field and its timestamp,
+// in a slot of the maximum or, `sized`, of `bytes`. False when no slot was granted by `by`.
 inline bool publish_opaque(Publisher &publisher, std::size_t bytes, std::uint64_t seed,
-                           Deadline by = deadline())
+                           Deadline by = deadline(), bool sized = false)
 {
     publisher.ucx_start();
-    auto slot = publisher.acquire(by);
+    auto slot = sized ? publisher.acquire(by, bytes) : publisher.acquire(by);
     if(!slot)
         return false;
     auto payload = slot->payload();

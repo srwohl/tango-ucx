@@ -44,15 +44,26 @@ bool Pub::leave_delivery(const PubRow &row)
 // Who a published frame goes to: the every sessions, the latest sessions that take it now, and
 // the puller of its range. The other latest sessions skip it. Asked before the slot counts as
 // routed, while the grants not yet routed still hold its frame index. Every sessions and the
-// puller had room reserved when the slot was granted.
-Recipients Pub::recipients(const SourceSlot &slot, std::int64_t now)
+// puller have room: reserved when the slot was granted, or checked by admit.
+Recipients Pub::recipients(const SourceSlot &slot, PubRow *puller, std::int64_t now)
 {
-    auto *to_puller = pull.route(*this);
     auto takers = latest.takers(*this, slot, now);
     Recipients to{every.members() | takers, latest.members().without(takers)};
-    if(to_puller && to_puller->live())
-        to.send.add(to_puller->row);
+    if(puller && puller->live())
+        to.send.add(puller->row);
     return to;
+}
+// Room for the next frame to route, in an opaque stream: each every session and the frame's
+// puller must fit it now. The row it waits for, or nothing and its puller, if any. The every
+// sessions are asked first, because the pull set may give a range to a puller as it answers.
+std::optional<std::uint32_t> Pub::admit(const SourceSlot &slot, PubRow *&puller)
+{
+    puller = nullptr;
+    auto bytes = slot.publication.payload_bytes;
+    for(auto row_index : every.members())
+        if(!rows[row_index].ring.fits_now(bytes))
+            return row_index;
+    return pull.admit(*this, bytes, puller);
 }
 // Whether a row holds the pressure the device waits under: every every session without room, and
 // of a set only the puller the device waits for. A puller that is passed over holds none.
@@ -60,6 +71,9 @@ bool Pub::blocks(std::uint32_t row_index, std::optional<std::uint32_t> pressure)
 {
     if(!pressure)
         return false;
+    if(checks_room_on_route())
+        return *pressure == row_index ||
+               (every.has(row_index) && !rows[row_index].ring.fits_now(route_blocked_bytes));
     if(every.has(row_index))
         return !has_room(rows[row_index]);
     return pull.has(row_index) && *pressure == row_index;
@@ -69,6 +83,8 @@ bool Pub::blocks(std::uint32_t row_index, std::optional<std::uint32_t> pressure)
 // answers. Latest sessions never gate.
 std::optional<std::uint32_t> Pub::reserve_grant()
 {
+    if(checks_room_on_route())
+        return {};
     if(auto every_blocked = every.blocking(*this))
         return every_blocked;
     return pull.reserve(*this);
@@ -118,11 +134,14 @@ std::uint64_t PullSet::granted_in_range(const Pub &pub, std::uint64_t frame_inde
 }
 // Whether a puller has room to take a range: rows for all of an untaken range, or for the grants
 // of a range left by its puller, and in a packed ring bytes for those grants. At least one of
-// each, for the grant being made.
-bool PullSet::can_take_range(const Pub &pub, std::uint32_t row, bool untaken,
-                             std::uint64_t granted) const
+// each, for the grant being made. Checked on routing, rows for an untaken range and room for
+// the frame being routed.
+bool PullSet::can_take_range(const Pub &pub, std::uint32_t row, bool untaken, std::uint64_t granted,
+                             std::uint64_t bytes) const
 {
     const auto &ring = pub.rows[row].ring;
+    if(pub.checks_room_on_route())
+        return (!untaken || ring.rows_free(0, range_frames_)) && ring.fits_now(bytes);
     auto held = reserved(pub, row);
     auto grants = std::max<std::uint64_t>(granted, 1);
     return ring.rows_free(held, untaken ? range_frames_ : grants) &&
@@ -132,14 +151,15 @@ bool PullSet::can_take_range(const Pub &pub, std::uint32_t row, bool untaken,
 // take it. The range's grants then count against that puller, and those passed over count a
 // pass. With no puller able to take it, nothing; with no puller left, an untaken range is
 // nobody's, and its frames are missing.
-PubRow *PullSet::take_range(Pub &pub, std::uint64_t frame_index)
+PubRow *PullSet::take_range(Pub &pub, std::uint64_t frame_index, std::uint64_t bytes)
 {
     if(!range_frames_)
         return nullptr;
     assert(!holder(pub, frame_index));
     bool fresh = untaken(frame_index);
     auto granted = granted_in_range(pub, frame_index);
-    assert(!fresh || granted == 0); // a grant is made only into a taken range
+    // A grant is made only into a taken range, unless ranges are taken on routing.
+    assert(pub.checks_room_on_route() || !fresh || granted == 0);
     auto &rows = pub.rows;
     RowSet passed_over;
     for(std::uint32_t step = 1; step <= rows.size(); ++step)
@@ -147,7 +167,7 @@ PubRow *PullSet::take_range(Pub &pub, std::uint64_t frame_index)
         auto row_index = (last_taker_ + step) % rows.size();
         if(!has(row_index))
             continue;
-        if(!can_take_range(pub, row_index, fresh, granted))
+        if(!can_take_range(pub, row_index, fresh, granted, bytes))
         {
             passed_over.add(row_index);
             continue;
@@ -232,6 +252,35 @@ PubRow *PullSet::route(Pub &pub)
             return &pub.rows[row_index];
     ++missing_;
     return nullptr;
+}
+// On routing: the holder of the next frame's range if it has room, or the next puller that can
+// take the range. A frame waits for its holder, or for the puller longest without a frame when
+// none can take the range, so no frame is missing while a puller is left.
+std::optional<std::uint32_t> PullSet::admit(Pub &pub, std::uint64_t bytes, PubRow *&puller)
+{
+    puller = nullptr;
+    if(!range_frames_)
+        return {};
+    auto frame_index = pub.next_frame_index;
+    if(auto *taker = holder(pub, frame_index))
+    {
+        if(!taker->ring.fits_now(bytes))
+            return taker->row;
+        puller = taker;
+        return {};
+    }
+    if((puller = take_range(pub, frame_index, bytes)))
+        return {};
+    if(members_.empty())
+    {
+        ++missing_;
+        return {};
+    }
+    PubRow *slow = nullptr;
+    for(auto row_index : members_)
+        if(!slow || pub.rows[row_index].last_send_ns < slow->last_send_ns)
+            slow = &pub.rows[row_index];
+    return slow->row;
 }
 // A puller's End reports the set's missing count, so while one puller is sending, the End of
 // every puller waits.

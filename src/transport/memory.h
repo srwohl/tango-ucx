@@ -23,6 +23,7 @@ struct PublisherPlan
     Sizes sizes;
     std::uint32_t slot_count = 0, row_count = 0, op_stride = 0;
     std::uint64_t source_bytes = 0, records_bytes = 0, ops_bytes = 0, charge = 0;
+    std::uint64_t log_bytes = 0; // a source log (SourceLog), or 0 for fixed slots
 };
 struct SubscriptionPlan
 {
