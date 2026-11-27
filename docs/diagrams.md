@@ -141,7 +141,7 @@ sequenceDiagram
 
     D->>P: ucx_start
     loop each frame
-        P-->>D: acquire returns a slot,<br/>once every session has room
+        P-->>D: acquire returns a slot,<br/>once every session has room<br/>(opaque: once the source has room)
         D->>P: fill payload and fields, publish
         Note over P: gives the frame its index and timestamp
         P-)S: Frame (sequence, frame index, timestamp,<br/>application fields, payload)
@@ -164,9 +164,12 @@ sequenceDiagram
 
 ## 4. The path of a frame
 
-What decides whether a frame is sent, skipped or held back, on each side. The grant is where
-pressure is applied: the device gets no slot until every session that must receive the frame
-has room for it. Credit from the subscriber is what gives a session room again.
+What decides whether a frame is sent, skipped or held back, on each side. In an array stream
+the grant is where pressure is applied: the device gets no slot until every session that must
+receive the frame has room for it. An opaque stream's frames differ in size, so the check moves
+to routing: a frame waits until every session that must receive it has room for its bytes, and
+the device gets no slot once the source is full. Credit from the subscriber is what gives a
+session room again.
 
 ```mermaid
 flowchart TB
@@ -206,7 +209,7 @@ flowchart TB
     subgraph PUBSIDE["Device process"]
         direction TB
         P0(["Device: acquire(deadline)"])
-        P1{"Started, not finished,<br/>and a source slot free?"}
+        P1{"Started, not finished,<br/>a source slot free and, in<br/>a source log, room for its bytes?"}
         P2{"Every every session<br/>and the range's puller<br/>have room?"}
         P3["Pressure: wait for Credit"]
         P4{"Device waiting longer<br/>than pressure_timeout?"}
@@ -215,7 +218,7 @@ flowchart TB
         P7["Slot granted: the device fills<br/>payload and fields"]
         P8{"publish?"}
         P9(["Cancelled:<br/>no frame index used"])
-        P10["Route in grant order: frame index<br/>and timestamp go in the record"]
+        P10["Route in grant order, or a source log's<br/>claim order. Opaque: once the every<br/>sessions and the frame's puller have<br/>room for its bytes. Frame index and<br/>timestamp go in the record"]
         P11{"For each session:<br/>its delivery?"}
         P12{"Room, nothing in flight,<br/>max_rate interval passed?"}
         P13(["Skip, counted"])
@@ -224,7 +227,8 @@ flowchart TB
 
         P0 --> P1
         P1 -- "no, until<br/>the deadline" --> P6
-        P1 -- yes --> P2
+        P1 -- "yes, array" --> P2
+        P1 -- "yes, opaque" --> P7
         P2 -- no --> P3
         P3 --> P4
         P4 -- yes --> P5
@@ -254,7 +258,7 @@ stateDiagram-v2
     Before: Every, latest and pull join
     Before: No slot is granted, so acquire waits
     Started: Started
-    Started: Slots are granted while the sessions have room
+    Started: Slots are granted while the sessions have room, or for an opaque stream while slots are free
     Started: Latest joins. Every and pull are refused
     Finishing: Finishing
     Finishing: No more grants. Grants not yet acquired are taken back
@@ -285,7 +289,7 @@ stateDiagram-v2
     Ready: Frames are sent and Credit is received
     Pressure: Pressure
     Pressure: No room for another frame, every and pull only
-    Pressure: The device gets no slot
+    Pressure: The device gets no slot, or an opaque frame waits to be routed
     Ended: Ended
     Ended: End (finished) was sent
     Ended: The row stays until the session is closed
@@ -394,7 +398,7 @@ stateDiagram-v2
     state "Sending" as Sending
 
     [*] --> Free
-    Free --> Granted: started, and the sessions have room
+    Free --> Granted: started, and the sessions have room (array) or the bytes are released (source log)
     Granted --> Held: acquire
     Granted --> Free: finish
     Held --> Posted: publish
@@ -405,8 +409,8 @@ stateDiagram-v2
     Sending --> Free: every send completed
 ```
 
-Slots are routed in the order they were granted, so a slot posted early waits for the ones
-granted before it.
+Slots are routed in the order they were granted, or in a source log the order their bytes were
+claimed, so a slot posted early waits for the ones before it.
 
 A GPU source slot is written through `gpu_payload` on one GPU stream. Publishing or cancelling
 it records an event on that stream, and the slot is not routed until the event completes. An
