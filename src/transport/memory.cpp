@@ -146,7 +146,8 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
                       k_region_charge});
     auto room = l.budget > fixed ? l.budget - fixed : 0;
     auto fits = room / per;
-    if(std::min<std::uint64_t>(fits, k_max_source_slots) < p.row_count + 2)
+    auto slots = std::min<std::uint64_t>(fits, k_max_source_slots);
+    if(slots < p.row_count + 2)
         throw std::invalid_argument(
             std::format("budget {} holds {} source slots of {} bytes; {} sessions need {}",
                         l.budget, fits, per, p.row_count, p.row_count + 2));
@@ -154,21 +155,23 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
     {
         // A log (SourceLog): the budget less the tables, which are sized for frames of 1/256 of
         // the maximum and take at most an eighth of the budget, as a packed receive ring's are.
-        // The log still holds as many frames of the maximum as fixed slots would.
+        // It holds at least the frames of the maximum that fixed slots would, and no more bytes
+        // than its entries can fill: a frame of the maximum each, and one skipped at the wrap.
         auto table = per - p.sizes.frame_bytes;
-        auto most = std::min<std::uint64_t>(
-            (room - mul(p.row_count + 2, p.sizes.frame_bytes)) / table, k_max_source_slots);
+        auto most = std::min<std::uint64_t>((room - mul(slots, p.sizes.frame_bytes)) / table,
+                                            k_max_source_slots);
         p.slot_count = std::uint32_t(std::clamp<std::uint64_t>(
             std::min(room / add({table, p.sizes.frame_bytes / 256, 1}), room / mul(8, table)),
-            p.row_count + 2, most));
-        p.log_bytes = room - p.slot_count * table;
+            slots, most));
+        p.log_bytes = std::min(room - mul(p.slot_count, table),
+                               mul(p.slot_count + 1ull, p.sizes.frame_bytes));
         p.source_bytes = p.log_bytes;
         p.records_bytes = mul(p.slot_count, p.sizes.record_stride);
         p.ops_bytes = mul(mul(p.slot_count, p.row_count), p.op_stride);
         p.charge = add({fixed, mul(p.slot_count, table), p.log_bytes});
         return p;
     }
-    p.slot_count = std::uint32_t(std::min<std::uint64_t>(fits, k_max_source_slots));
+    p.slot_count = std::uint32_t(slots);
     p.source_bytes = mul(p.slot_count, p.sizes.frame_bytes);
     p.records_bytes = mul(p.slot_count, p.sizes.record_stride);
     p.ops_bytes = mul(mul(p.slot_count, p.row_count), p.op_stride);

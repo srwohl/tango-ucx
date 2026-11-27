@@ -170,7 +170,7 @@ TEST_CASE("a slot acquired with a size takes only those bytes of the source, and
           "when it is dropped")
 {
     constexpr std::size_t bytes = 16 << 10;
-    Publisher publisher(test::opaque_description(), limits());
+    Publisher publisher(test::opaque_description(k_max), limits());
     publisher.ucx_start();
     auto brief = [] { return Deadline::clock::now() + 100ms; };
     auto hold = [&](bool sized)
@@ -183,7 +183,7 @@ TEST_CASE("a slot acquired with a size takes only those bytes of the source, and
     auto plain = hold(false);
     auto small = hold(true);
     INFO(plain << " slots of the maximum, " << small << " of " << bytes << " bytes");
-    CHECK(plain >= 16ull * 4); // the budget is 16 MiB, the maximum 64 KiB
+    CHECK(plain >= 12); // the budget is 16 MiB
     CHECK(small > 3 * plain);
     CHECK(hold(true) == small); // each hold dropped its slots, and their bytes came back
 }
@@ -625,27 +625,35 @@ TEST_CASE("an opaque stream's plans: a log at the source, a packed ring to recei
     CHECK((p.log_bytes == p.source_bytes && p.log_bytes >= lent.source_bytes));
     CHECK(p.slot_count == 1024); // records for frames much smaller than the maximum
     CHECK((p.charge <= 64ull << 20 && p.charge > (64ull << 20) - (1 << 20)));
-    for(auto budget : {29ull << 20, 30ull << 20, 37ull << 20}) // near the least: three frames
-    {
-        INFO("budget " << budget);
-        PublisherLimits l{.budget = budget, .max_sessions = 1};
-        l.lend_source = true;
-        bool slots = true;
-        std::uint64_t fixed_bytes = 0;
-        try
-        {
-            fixed_bytes = plan_publisher(d, l, 256, 4096).source_bytes;
-        }
-        catch(const std::invalid_argument &)
-        {
-            slots = false;
-        }
-        l.lend_source = false;
-        if(!slots)
-            CHECK_THROWS_AS(plan_publisher(d, l, 256, 4096), std::invalid_argument);
-        else
-            CHECK(plan_publisher(d, l, 256, 4096).log_bytes >= fixed_bytes);
-    }
+    // Against fixed slots, which a lent ring keeps: as many frames of the maximum, and no more
+    // bytes than the log's entries can fill, one frame skipped at the wrap included.
+    for(std::uint64_t most : {64ull, 4096ull, 64ull << 10, 1ull << 20, 9ull << 20})
+        for(std::uint64_t budget = 1 << 20; budget <= 2ull << 30; budget += budget / 7 + 4096)
+            for(std::uint32_t sessions : {1u, 8u})
+            {
+                INFO("maximum " << most << ", budget " << budget << ", sessions " << sessions);
+                auto od = test::opaque_description(most);
+                PublisherLimits l{.budget = budget, .max_sessions = sessions};
+                l.lend_source = true;
+                std::optional<PublisherPlan> fixed;
+                try
+                {
+                    fixed = plan_publisher(od, l, 256, 4096);
+                }
+                catch(const std::invalid_argument &)
+                {
+                }
+                l.lend_source = false;
+                if(!fixed)
+                {
+                    CHECK_THROWS_AS(plan_publisher(od, l, 256, 4096), std::invalid_argument);
+                    continue;
+                }
+                auto log = plan_publisher(od, l, 256, 4096);
+                CHECK(log.log_bytes / most >= fixed->slot_count);
+                CHECK(log.log_bytes <= (log.slot_count + 1ull) * most);
+                CHECK(log.charge <= budget);
+            }
     SubscriptionOptions o;
     o.batch = 100;
     auto s = plan_subscription({d, limits(), 1}, true, o, 256);
