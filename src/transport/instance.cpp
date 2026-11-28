@@ -719,7 +719,6 @@ bool Pub::grant_pass()
             if(slots[candidate].state() == SlotState::Free && !slots[candidate].in_log)
             {
                 slot_index = candidate;
-                scan = (candidate + 1) % plan.slot_count;
                 break;
             }
         }
@@ -728,6 +727,8 @@ bool Pub::grant_pass()
         blocked = reserve_grant();
         if(blocked)
             break;
+        // Only a grant moves the scan on, so grants go round the ring in order.
+        scan = (std::uint32_t(slot_index) + 1) % plan.slot_count;
         // Each grant starts a fresh publication, which the device fills once it acquires the
         // slot. It is cleared before the push, which hands the slot to the device.
         slots[slot_index].publication = {};
