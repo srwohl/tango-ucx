@@ -6,8 +6,8 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 
 # Multi-threshold detectors, series data and their transports
 
-Notes for ADR 0004: frames made of named parts, subscribers selecting whole parts, and series
-data sent once per session, with versioned updates. The target is DECTRIS multi-threshold
+Notes on frames made of named parts, subscribers selecting whole parts, and series data sent
+once per session, with versioned updates. The target is DECTRIS multi-threshold
 detectors (EIGER2, PILATUS4). Each claim cites a primary source from the list at the end. A
 claim not found there is marked *not stated*. Written 2026-11-22.
 

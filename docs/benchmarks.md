@@ -2,9 +2,8 @@
 
 > [!NOTE]
 > **Dated, 2026-10.** The measurements below come from the library as it was on 2026-10-10
-> and 2026-10-11. They predate the engine and instance split (ADR 0001), the delivery units
-> (ADR 0002) and the source log (ADR 0006). The method still applies. The numbers in this document have
-> not been updated since.
+> and 2026-10-11. They predate the engine and instance split, the delivery units and the source
+> log. The method still applies. The numbers in this document have not been updated since.
 
 Status: **a plan, written 2026-10-10, with host bandwidth and per-frame experiments now built,
 and a three-way CUDA IPC delivery comparison added 2026-10-11.**
