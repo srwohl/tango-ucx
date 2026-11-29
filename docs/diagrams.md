@@ -2,7 +2,9 @@
 
 How the library is put together, what passes between a device and its subscribers, and the
 states each part moves through. Terms are those of [CONTEXT.md](../CONTEXT.md). Names in
-`code font` are the ones in the source.
+`code font` are the ones in the source. Each section opens with its key point, and each diagram
+stands alone, so a section can be shown as one slide. For a guided walk through the code, with
+the places that are easy to get wrong, read [guide.md](guide.md) first.
 
 1. [Structure](#1-structure)
 2. [What Tango carries and what UCX carries](#2-what-tango-carries-and-what-ucx-carries)
@@ -18,8 +20,11 @@ states each part moves through. Terms are those of [CONTEXT.md](../CONTEXT.md). 
 
 ## 1. Structure
 
-The parts of each process and the source file each one is in. The two processes meet in two
-places only: Tango, and UCX.
+The parts of each process and the source file each one is in.
+
+**Key point.** The two processes meet in only two places, Tango and UCX. On the publisher
+side, the `Engine` lives as long as the device. Each publisher instance lives for one
+acquisition.
 
 ```mermaid
 flowchart LR
@@ -29,8 +34,10 @@ flowchart LR
             CMD["<b>UCX commands</b> Open, Close<br/><b>Attributes</b> UcxStream, UcxSessions, UcxTopology,<br/>UcxPublished, UcxSkipped,<br/>UcxPressure, UcxEvery, UcxFailedEvery<br/><code>src/tango/device.cpp</code>"]
         end
         subgraph DTR["Transport"]
-            PUB["<b>Publisher</b><br/>loop thread, control table,<br/>session rows, grants<br/><code>instance.cpp</code>, <code>delivery.cpp</code>"]
-            SRC[("Source ring<br/>and records")]
+            API["<b>Publisher, Slot</b><br/>public API<br/><code>publisher.cpp</code>"]
+            ENG["<b>Engine</b>, for the device's life<br/>loop thread, control table,<br/>arena, begin<br/><code>engine.cpp</code>"]
+            PUB["<b>Publisher instance</b> (<code>Pub</code>)<br/>slots, grants, routing,<br/>sessions, deliveries<br/><code>instance.cpp</code>, <code>delivery.cpp</code>"]
+            SRC[("Source ring or<br/>source log, records")]
             PLOW["<b>UCX worker and endpoints</b><br/><code>ucp.cpp, memory.cpp, wire.cpp</code>"]
             PGPU["<b>GPU runtime</b>, optional<br/><code>src/cuda/runtime.cpp</code>"]
         end
@@ -44,15 +51,17 @@ flowchart LR
             GPU["<b>GPU runtime</b>, optional<br/><code>src/cuda/runtime.cpp</code>"]
         end
         subgraph STA["Tango adapter"]
-            SUBSCRIBE["<b>every, latest, pull</b><br/>finds the UCX commands<br/>by their markers<br/><code>src/tango/subscribe.cpp</code>"]
+            SUBSCRIBE["<b>every, latest, pull</b><br/>finds the UCX commands<br/>by their markers<br/>C++: <code>src/tango/subscribe.cpp</code><br/>Python: <code>python/tango_ucx</code>, through PyTango"]
         end
         APP["<b>Application</b><br/>C++, or Python<br/>through <code>tango_ucx</code>"]
     end
 
-    DC -- "acquire, publish,<br/>ucx_start, finish" --> PUB
-    CMD -- "JSON documents" --> PUB
+    DC -- "begin, ucx_start,<br/>acquire, publish, finish" --> API
+    API --> ENG
+    ENG -- "active and<br/>draining instances" --> PUB
+    CMD -- "JSON documents,<br/>control table" --> ENG
     PUB --- SRC
-    PUB --- PLOW
+    ENG --- PLOW
     PGPU --- PUB
     PLOW == "UCX: Ready, Frame, End" ==> SLOW
     SLOW == "UCX: Credit" ==> PLOW
@@ -67,9 +76,9 @@ flowchart LR
 
 ## 2. What Tango carries and what UCX carries
 
-Tango carries what happens once for a subscription, as JSON documents. UCX carries what happens
-for each frame, as active messages between the two loop threads. No Tango call is made on a
-loop thread, and no frame passes through Tango.
+**Key point.** Tango carries what happens once for a subscription, as JSON documents. UCX
+carries what happens for each frame, as active messages between the two loop threads. No Tango
+call is made on a loop thread, and no frame passes through Tango.
 
 ```mermaid
 flowchart LR
@@ -100,7 +109,7 @@ Solid lines are Tango or calls within a process. Dotted lines are UCX.
 | Tango | Open | subscriber | once, with the session, ring depth, batch size, delivery and UCX address |
 | UCX | Ready | publisher | once, when the session is granted |
 | UCX | Frame | publisher | for each frame, with its sequence, record and payload |
-| UCX | Credit | subscriber | as receive slots are released; it is cumulative |
+| UCX | Credit | subscriber | as receive slots are released. It is cumulative |
 | UCX | End | publisher | once, with the sequences and frames sent and the reason |
 | Tango | Close | subscriber | once, with the session |
 
@@ -109,6 +118,9 @@ Solid lines are Tango or calls within a process. Dotted lines are UCX.
 One every subscription, from finding the device to closing the session. The arrows with an
 open head are UCX active messages. Every other message between the two processes is a Tango
 call.
+
+**Key point.** All setup happens over Tango before the first frame. After that, only Frame,
+Credit and End cross between the processes, until the subscriber sends Close.
 
 ```mermaid
 sequenceDiagram
@@ -139,7 +151,8 @@ sequenceDiagram
     Note over S: makes the endpoint, waits for Ready
     S-->>A: Subscription
 
-    D->>P: ucx_start
+    D->>P: ucx_start, or ucx_start(every, deadline)
+    Note over P: the fenced form waits until that many<br/>every sessions and pullers are ready
     loop each frame
         P-->>D: acquire returns a slot,<br/>once every session has room<br/>(opaque: once the source has room)
         D->>P: fill payload and fields, publish
@@ -164,11 +177,13 @@ sequenceDiagram
 
 ## 4. The path of a frame
 
-What decides whether a frame is sent, skipped or held back, on each side. In an array stream
-the grant is where pressure is applied: the device gets no slot until every session that must
+What decides whether a frame is sent, skipped or held back, on each side.
+
+**Key point.** A frame is never sent to a session that has no room for it. In an array stream
+the grant is where pressure is applied. The device gets no slot until every session that must
 receive the frame has room for it. An opaque stream's frames differ in size, so the check moves
-to routing: a frame waits until every session that must receive it has room for its bytes, and
-the device gets no slot once the source is full. Credit from the subscriber is what gives a
+to routing. A frame waits until every session that must receive it has room for its bytes. The
+device gets no slot once the source is full. Credit from the subscriber is what gives a
 session room again.
 
 ```mermaid
@@ -249,8 +264,11 @@ flowchart TB
 
 ## 5. Publisher instance states
 
-One publisher instance, from construction to finish. Each new instance has a new instance ID
-and restarts the frame index.
+One publisher instance, from `begin` to the close of its last session. Each new instance has a
+new instance ID and restarts the frame index.
+
+**Key point.** The phase only moves forward. Every and pull must join in Before. A `begin`
+finishes the active instance, which then drains while the next one runs.
 
 ```mermaid
 stateDiagram-v2
@@ -266,14 +284,28 @@ stateDiagram-v2
     Ended: Ended
     Ended: End is sent to each session once its sends complete
     Ended: Sessions stay until they are closed
+    Draining: Draining
+    Draining: The next instance is active
+    Draining: This one closes its sessions, then releases its memory
 
-    [*] --> Before: Publisher constructed
-    Before --> Started: ucx_start
-    Before --> Finishing: finish
-    Started --> Finishing: finish
+    [*] --> Before: begin, or Publisher(description, limits)
+    Before --> Started: ucx_start, or the start fence is met
+    Before --> Finishing: finish, or the next begin
+    Started --> Finishing: finish, or the next begin
     Finishing --> Ended: every slot the device holds is routed
+    Ended --> Draining: the next begin
+    Finishing --> Draining: still sending 2 s after the next begin
     Ended --> [*]: Publisher destroyed
+    Draining --> [*]: every session closed
 ```
+
+Draining is not a phase of the instance (`InstancePhase`). It means the `Engine` keeps the instance
+in its `draining` list.
+
+`Publisher(limits)` makes no instance. Until the first `begin`, `acquire` returns no slot and
+`ucx_start` does nothing. A
+`begin` waits up to two seconds for the active instance to be quiet. If it is still not quiet,
+the instance keeps the arena it reads from, and the next instance gets a new one.
 
 A publisher destroyed in any state sends End (closing) to the sessions it still has and closes
 them. What is not closed three seconds later goes to quarantine.
@@ -281,6 +313,9 @@ them. What is not closed three seconds later goes to quarantine.
 ## 6. Session states
 
 One row of the publisher's session table.
+
+**Key point.** A session leaves through one path, Retiring. Why it retires decides whether it
+is sent End.
 
 ```mermaid
 stateDiagram-v2
@@ -295,8 +330,8 @@ stateDiagram-v2
     Ended: The row stays until the session is closed
     Retiring: Retiring
     Retiring: End is sent if it is due
-    Retiring: The endpoint is flushed, then closed
-    Retiring: After 2 s it is closed by force
+    Retiring: The endpoint is flushed, then closed by force
+    Retiring: After 2 s it is closed whatever is in flight
     Quarantine: Quarantine
     Quarantine: The publisher's memory is kept until the process exits
 
@@ -307,31 +342,36 @@ stateDiagram-v2
     Pressure --> Retiring: device waiting longer than pressure_timeout
     Ready --> Ended: publisher finished, sends complete
     Ready --> Retiring: Close command
-    Ready --> Retiring: failure, or Publisher destroyed
-    Ended --> Retiring: Close command
+    Ready --> Retiring: failure, Publisher destroyed, or the next begin
+    Ended --> Retiring: Close command, or the next begin
     Retiring --> Free: endpoint closed, Close answered
     Retiring --> Quarantine: endpoint not closed after 3 s
 ```
 
-Why a session retires decides whether End is due:
+Why a session retires (`RetireCause`) decides whether End is due.
 
-| Cause | End |
-|---|---|
-| Close command | none |
-| UCX reports the endpoint failed, or a send failed | none |
-| Eviction | End (evicted) |
-| Credit for more than was sent, or a send the subscriber rejected | End (protocol) |
-| Publisher destroyed | End (closing) |
+| Cause | End | Counts as failed |
+|---|---|---|
+| Close command (`CloseCommand`) | none | no |
+| The subscriber stopped waiting for its Open's reply (`Abandoned`) | none | no |
+| UCX reports the endpoint failed, or a send failed (`TransportFailed`) | none | yes |
+| Eviction (`Evicted`) | End (evicted) | yes |
+| Credit for more than was sent, or a send the subscriber rejected (`Protocol`) | End (protocol) | yes |
+| A GPU source event failed, which finishes the instance (`SourceFailed`) | End (protocol) | yes |
+| Publisher destroyed, or the next `begin` (`InstanceClosing`) | End (closing) | no |
 
-An Open that is not accepted leaves the row free and answers with a status: `instance_id`,
-`finished`, `every-refused`, `started`, `malformed`, `range`, `no-session`, `endpoint`, `busy`
-or `timeout`.
+"Counts as failed" is what `UcxFailedEvery` counts, for every sessions and pullers.
+
+An Open that is not accepted leaves the row free. Its answer gives one of ten statuses. They
+are `instance_id`, `finished`, `every-refused`, `started`, `malformed`, `range`, `no-session`,
+`endpoint`, `busy` and `timeout`.
 
 ## 7. Subscription states
 
-One subscription, as the subscriber sees it. End, Failed and Cancelled are the three outcomes.
-Batches delivered before the outcome can still be read, and the outcome is reported once the
-last of them has been.
+One subscription, as the subscriber sees it.
+
+**Key point.** End, Failed and Cancelled are the three outcomes. Batches delivered before the
+outcome can still be read, and the outcome is reported once the last of them has been.
 
 ```mermaid
 stateDiagram-v2
@@ -372,20 +412,23 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-A subscription fails when:
+A subscription fails in each of these cases.
 
-- End arrives with the reason evicted, protocol or closing;
-- UCX reports the publisher unreachable;
-- a frame is invalid, or its transfer fails;
-- a sequence below End has not arrived two seconds after the last frame;
-- an every subscription reaches End with a frame index missing;
-- a puller reaches End and its set has missing frames;
-- Credit cannot be sent;
-- a GPU event fails.
+- End arrives with the reason evicted, protocol or closing.
+- UCX reports the publisher unreachable.
+- A frame is invalid, or its transfer fails.
+- A sequence below End has not arrived two seconds after the last frame.
+- An every subscription reaches End with a frame index missing.
+- A puller reaches End and its set has missing frames.
+- Credit cannot be sent.
+- A GPU event fails.
 
 ## 8. Source slot states
 
 One slot of the publisher's source ring.
+
+**Key point.** The device owns a slot only between acquire and publish. The loop owns it
+otherwise, and routes slots strictly in order.
 
 ```mermaid
 stateDiagram-v2
@@ -421,6 +464,9 @@ event that fails finishes the publisher and ends its sessions with End (protocol
 
 One slot of a subscription's receive ring. The sequence picks the slot.
 
+**Key point.** A slot is credited only when it and every slot before it are released, so one
+batch the application keeps holds back the credit for all later frames.
+
 ```mermaid
 stateDiagram-v2
     direction LR
@@ -443,24 +489,32 @@ stateDiagram-v2
     Released --> Free: every earlier sequence released, so Credit covers it
 ```
 
-`release_after` is for pinned host receive: the batch's slots wait for the uploads queued on
-the GPU stream. A GPU event that fails leaves its slots held: they are never credited, the
+`release_after` is for pinned host receive. The batch's slots wait for the uploads queued on
+the GPU stream. A GPU event that fails leaves its slots held. They are never credited, the
 subscription fails, and its receive ring goes to quarantine.
 
 ## 10. Public types
 
 The types of `tango-ucx/ucx.h` and the functions of `tango-ucx/tango.h`.
 
+**Key point.** A device uses `Publisher` and `Slot`. A subscriber uses `Subscription`, `Batch`
+and, for GPU memory, `GpuView`. The rest are plain value types.
+
 ```mermaid
 classDiagram
     direction LR
     class Publisher {
+        Publisher(PublisherLimits)
         Publisher(Description, PublisherLimits)
+        begin(Description)
         ucx_start()
+        ucx_start(every, Deadline) bool
         acquire(Deadline) optional~Slot~
+        acquire(Deadline, bytes) optional~Slot~
         finish()
         health() Health
         description() Description
+        lent_ring() span~byte~
     }
     class Slot {
         payload() span~byte~
@@ -469,6 +523,7 @@ classDiagram
         fields() span~byte~
         publish(timestamp_ns)
         publish_bytes(bytes, timestamp_ns)
+        publish_from(buffer, done, bytes, timestamp_ns)
     }
     class Subscription {
         read(Deadline) optional~Batch~
@@ -514,6 +569,9 @@ classDiagram
         bool allow_every
         milliseconds pressure_timeout
         int gpu
+        int progress_cpu
+        string net_devices
+        bool lend_source
     }
     class SubscriptionOptions {
         uint64 budget
@@ -524,6 +582,8 @@ classDiagram
         bool allow_gpu_over_tcp
         string label
         int pinned
+        int progress_cpu
+        string net_devices
     }
     class Health {
         frames, skipped
@@ -535,6 +595,13 @@ classDiagram
         quarantined_bytes
         memory_hooks, started
         transport, failure
+        Topology topology
+    }
+    class Topology {
+        cpu, numa_node
+        ring_numa_node
+        allowed_cpus, sibling_cpus
+        vector~NetworkDevice~ network_devices
     }
     class Outcome {
         <<enumeration>>
@@ -553,7 +620,7 @@ classDiagram
         pull(DeviceProxy, range, SubscriptionOptions) Subscription
     }
 
-    Publisher *-- Description
+    Publisher ..> Description
     Publisher ..> PublisherLimits
     Publisher ..> Slot : acquire
     Publisher ..> Health
@@ -561,6 +628,7 @@ classDiagram
     Subscription ..> Outcome
     Subscription ..> Health
     Subscription --> Description : from UcxStream
+    Health *-- Topology
     Batch ..> GpuView : gpu_view
     Slot ..> GpuStream : gpu_payload
     Batch ..> GpuStream : gpu_view, release_after
@@ -571,8 +639,11 @@ classDiagram
 
 ## 11. What owns what
 
-The fixed tables behind the public types. Everything here is allocated once, at setup, from
-the budget.
+The internal types behind the public ones, in `src/transport/publisher.h` and `tables.h`.
+
+**Key point.** Everything here is allocated once, at setup, from the budget. Nothing is
+allocated per frame. The engine outlives its instances, and each instance outlives every
+`Slot` the device still holds.
 
 ```mermaid
 classDiagram
@@ -582,24 +653,62 @@ classDiagram
     class Subscription
     class Batch
 
-    class Pub {
+    class Engine {
         loop thread
-        instance_id
-        ready, every, pull, retiring masks
-        next_frame_index
+        UCX context and worker
+        control table
+        arena
+        active, draining
+        current, for other threads
+    }
+    class Pub["Pub (instance)"] {
+        instance_id, description, plan
+        InstancePhase phase
         grants
+        order, next_frame_index
+        slots_granted, slots_routed
+        blocked, route_blocked
     }
     class SourceSlot {
-        posted, cancel, held
+        posted
+        Publication
+        granted, sends, in_log
+        GPU event
+    }
+    class Publication {
         payload_bytes, timestamp
-        sends
-        GPU stream, GPU event
+        cancel, source_offset
+        capacity, log_end
+        done
+        GPU stream
+    }
+    class SourceLog {
+        bytes, claimed, released
+        waiting claims
+        claims
     }
     class PubRow {
-        session
-        sent, credited, reserved
-        ring_depth, in_flight
-        ready, closing, end_sent
+        session, ordinal
+        SessionState, EndNotice, Teardown
+        every, pull, gpu
+        in_flight, skipped
+        endpoint
+    }
+    class SessionRing {
+        depth, bytes
+        sent, credited
+        sent_bytes, credited_bytes
+    }
+    class EverySessions {
+        members
+    }
+    class LatestSessions {
+        members
+    }
+    class PullSet {
+        members, range
+        range pullers
+        missing
     }
     class PublisherOperations {
         one send per slot and row
@@ -649,15 +758,23 @@ classDiagram
         copy_to_host
     }
 
-    Publisher *-- Pub
+    Publisher *-- Engine
+    Engine *-- Worker
+    Engine *-- ControlTable
+    ControlTable *-- "8" ControlEntry
+    Engine *-- Region : arena
+    Engine o-- "active and draining" Pub
+    Pub --> Engine : shared, released last
     Slot o-- Pub : shared
     Pub *-- "slot_count" SourceSlot
+    SourceSlot *-- Publication
+    Pub *-- SourceLog : opaque host streams
     Pub *-- "max_sessions" PubRow : session rows
+    PubRow *-- SessionRing
+    Pub *-- EverySessions
+    Pub *-- LatestSessions
+    Pub *-- PullSet
     Pub *-- PublisherOperations
-    Pub *-- ControlTable
-    ControlTable *-- "8" ControlEntry
-    Pub *-- Region : source ring
-    Pub *-- Worker
     Pub ..> GpuRuntime : GPU source ring
 
     Subscription *-- Sub
@@ -668,7 +785,11 @@ classDiagram
     Sub *-- Worker
     Rings ..> GpuRuntime : GPU or pinned ring
 
+    Owner <|-- Engine
     Owner <|-- Pub
     Owner <|-- Sub
     Quarantine o-- Owner
 ```
+
+The delivery units hold row numbers (`RowSet`), not rows. The room each session has reserved
+is derived from the grants not yet routed, and is never stored.
