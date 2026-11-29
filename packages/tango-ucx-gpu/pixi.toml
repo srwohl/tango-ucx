@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+# Install this variant instead of the CPU package, not alongside it.
+[package]
+name = "tango-ucx-gpu"
+version = "0.1.0"
+description = "Frames between Tango devices and their subscribers over UCX, with CUDA support"
+license = "LGPL-3.0-or-later"
+
+[package.build.source]
+path = "../.."
+
+[package.build.backend]
+name = "pixi-build-cmake"
+version = "*"
+
+[package.build.config]
+extra-args = ["-DBUILD_TESTING=OFF", "-DTANGO_UCX_CUDA=ON"]
+
+[package.build-dependencies]
+cuda-nvcc-impl = "12.9.*"
+
+[package.host-dependencies]
+cpptango = ">=10.0"
+cppzmq = "*"
+ucx = ">=1.21"
+nlohmann_json = ">=3.12"
+python = "*"
+pybind11 = ">=3.1,<4"
+dlpack = "*"
+cuda-cudart-dev = "12.9.*"
+
+[package.run-dependencies]
+python = "*"
+nlohmann_json = ">=3.12"
+cppzmq = "*"
+pytango = ">=10.0"
+numpy = "*"
+cuda-cudart = "12.9.*"

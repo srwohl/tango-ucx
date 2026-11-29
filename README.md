@@ -138,6 +138,28 @@ command also needs. In a device whose Open runs as Python, the Python GIL is suc
 
 ### Install for another project
 
+A downstream Pixi workspace with `preview = ["pixi-build"]` can build the CPU package
+from a `tango-ucx` checkout:
+
+```toml
+[dependencies]
+tango-ucx = { path = "../tango-ucx" }
+```
+
+To opt in to CUDA on Linux x86-64, use this source dependency **instead** (a driver that
+supports CUDA 12.9 is required at runtime):
+
+```toml
+[dependencies]
+tango-ucx-gpu = { path = "../tango-ucx/packages/tango-ucx-gpu" }
+```
+
+Both packages install the same CMake package and Python module. Put the CPU and CUDA
+variants in separate environments; do not install them together. A C++ application
+building kernels also needs a CUDA compiler and development libraries in its build environment.
+
+For a manual CMake install:
+
 ```sh
 pixi run cmake --install build --prefix "$PWD/stage"
 ```
