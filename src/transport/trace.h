@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 //
-// An event trace for watching a stream, built only with -DTANGO_UCX_TRACE=ON. Without it,
+// An event trace for watching a stream, built unless -DTANGO_UCX_TRACE=OFF. Without it,
 // UCX_TRACE expands to nothing and its arguments are not evaluated.
 //
 // With it, a process records only when TANGO_UCX_TRACE_DIR is set. It then writes a ring of

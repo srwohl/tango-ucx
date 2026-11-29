@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// What a trace shows of a stream, read back from its file as a watcher would. Built only with
-// -DTANGO_UCX_TRACE=ON.
+// What a trace shows of a stream, read back from its file as a watcher would. Not built with
+// -DTANGO_UCX_TRACE=OFF.
 #include "fixtures/pair.h"
 #include <trace.h>
 
