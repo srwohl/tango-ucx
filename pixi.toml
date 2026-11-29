@@ -58,4 +58,6 @@ test-tsan = { cmd = "ctest --test-dir build-tsan -L 'unit|ucx|tango' --output-on
 # build type is given here: configure leaves it to CMAKE_ARGS, which not every environment sets.
 _configure-profile = { cmd = "cmake $CMAKE_ARGS -GNinja -S . -B build-profile -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTANGO_UCX_PROFILING=ON" }
 build-profile = { cmd = "cmake --build build-profile", depends-on = ["_configure-profile"] }
+_configure-trace = { cmd = "cmake $CMAKE_ARGS -GNinja -S . -B build-trace -DBUILD_TESTING=ON -DTANGO_UCX_TRACE=ON" }
+build-trace = { cmd = "cmake --build build-trace", depends-on = ["_configure-trace"] }
 check = "python tools/check.py"
