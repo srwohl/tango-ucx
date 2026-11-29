@@ -10,9 +10,9 @@ with this library. Readers should know classes, `std::shared_ptr`, threads and `
 Tango experience helps but is not required.
 
 **Scope.** The guide covers the transport library under `src/`, its public headers under
-`include/tango-ucx/`, and the Python package under `python/`. Decisions and their history are
-in [the ADRs](adr/). Exact state machines are in [diagrams.md](diagrams.md). Each term in
-**bold** is defined in the glossary, [CONTEXT.md](../CONTEXT.md), and has only that meaning.
+`include/tango-ucx/`, and the Python package under `python/`. Exact state machines are in
+[diagrams.md](diagrams.md). Each term in **bold** is defined in the glossary,
+[CONTEXT.md](../CONTEXT.md), and has only that meaning.
 
 **Chapter layout.** Each chapter has the same five parts. A chapter can be read alone or shown
 as one or two slides.
@@ -318,8 +318,7 @@ page instead.
 
 **In the code.** `Engine::begin` runs on the caller's thread. `Engine::begin_pass` and
 `Engine::make_instance` run on the loop. See also `Pub::quiet`, `Pub::done` and
-`Pub::release_memory`. The decision record is
-[ADR 0001](adr/0001-keep-ucx-resources-across-instances.md).
+`Pub::release_memory`.
 
 > [!WARNING]
 > **Hard spot 7. Two lifetimes, one destruction order.**
@@ -478,8 +477,7 @@ frames credited back.
   `join_delivery`, `leave_delivery`, `recipients`, `admit`, `blocks` and `reserve_grant`.
 
 **In the code.** `SessionRing`, `EverySessions`, `LatestSessions` and `PullSet` are declared in
-`publisher.h`. Their methods are in `delivery.cpp`. The decision record is
-[ADR 0002](adr/0002-one-unit-per-delivery-with-positions.md).
+`publisher.h`. Their methods are in `delivery.cpp`.
 
 > [!WARNING]
 > **Hard spot 2. Never add a second ledger.** Room is derived from `sent`, `credited` and the
@@ -541,8 +539,7 @@ is granted.
 
 **In the code.** See `place` and `ring_room` in `tables.h`, `SessionRing::fits_now`,
 `SessionRing::bytes_free`, `SourceLog`, `Pub::claim`, `Pub::release_log`, `Pub::admit` and
-`Pub::route_frame`. The
-decision record is [ADR 0006](adr/0006-room-checked-at-routing-and-a-source-log.md).
+`Pub::route_frame`.
 
 > [!WARNING]
 > **Hard spot 3. Wrap arithmetic.** Positions are byte counts that only increase. The offset in
@@ -683,8 +680,8 @@ The state machine is in [diagrams.md §6](diagrams.md#6-session-states).
 > [!WARNING]
 > **Hard spot 9. Endpoint teardown.** The close is always forced, after a flush. UCX 1.22
 > keeps an endpoint alive after a graceful close while the subscriber is still connected. It
-> stays alive until its worker is destroyed. The worker lives as long as the publisher (ADR
-> 0001). Graceful closes therefore leaked endpoints and memory mappings across acquisitions.
+> stays alive until its worker is destroyed. The worker lives as long as the publisher.
+> Graceful closes therefore leaked endpoints and memory mappings across acquisitions.
 > Do not change the close back to a graceful one.
 
 ---

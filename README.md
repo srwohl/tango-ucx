@@ -237,7 +237,6 @@ for an optimized build with symbols and frame pointers.
 | [How tango-ucx works](docs/guide.md) | learn the code, chapter by chapter, with the places that are easy to get wrong |
 | [Glossary](CONTEXT.md) | look up the exact meaning of a term |
 | [Diagrams](docs/diagrams.md) | see the structure, the messages and every state machine |
-| [Decision records](docs/adr/) | understand why the design is as it is |
 | [Roadmap](docs/roadmap.md) | see what comes next, and what is still open |
 | [Benchmarks](docs/benchmarks.md) | see the measurement method and results from 2026-10 |
 | [Tomography pipeline notes](docs/tomography-pipeline.md) | see planning notes for one large application |

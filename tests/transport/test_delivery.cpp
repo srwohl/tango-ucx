@@ -3,7 +3,7 @@
 //
 // What each delivery promises when every, latest and pull share one instance, over random
 // scenarios. Only the contract is checked, through the public API, so the tests survive a
-// change of how the publisher keeps its room (ADR 0002).
+// change of how the publisher keeps its room.
 #include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
