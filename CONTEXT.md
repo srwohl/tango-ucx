@@ -4,6 +4,9 @@ A bulk data plane for Tango devices. Tango carries discovery and control. UCX ca
 frames and reports a peer that dies, so the publisher can reclaim everything a dead
 subscriber held.
 
+This file is the glossary. Each term has one meaning, and the code and documents use it in that
+meaning only. For how the parts work together, read [How tango-ucx works](docs/guide.md).
+
 ## Language
 
 ### The stream and its frames
@@ -24,16 +27,16 @@ _Avoid_: image, sample
 **Opaque stream**:
 A UCX stream whose payloads are bytes the library carries unchanged and does not interpret,
 such as a detector's compressed frames. Each frame has its own length, up to a maximum.
-Every other UCX stream is an array stream: all its frames have the one size its shape gives.
+Every other UCX stream is an array stream. All its frames have the one size its shape gives.
 _Avoid_: raw stream, compressed stream, variable stream, blob stream
 
 **Record**:
-The fixed-size metadata published with one frame: its frame index, its acquisition
-timestamp and its application fields.
+The fixed-size data published with one frame. It holds the frame index, the acquisition
+timestamp and the application fields.
 _Avoid_: metadata, stamp, frame metadata
 
 **Application fields**:
-The part of a record the device defines: a fixed number of bytes, described by a NumPy
+The part of a record the device defines. It is a fixed number of bytes, described by a NumPy
 dtype string that the library carries without interpreting.
 _Avoid_: extension, user data, custom metadata
 
@@ -49,9 +52,10 @@ Every subscription sees the same index for the same frame.
 _Avoid_: frame number, frame id, event counter
 
 **Description**:
-What every frame of a publisher instance is: element type, shape, and the size and dtype
-of the application fields. An opaque stream's has no shape, and the most bytes a frame may have.
-It also holds the application text.
+What every frame of a publisher instance is. It gives the element type, the shape, and the
+size and dtype of the application fields. An opaque stream's description has no shape. It
+gives the most bytes a frame may have instead. The description also holds the application
+text.
 _Avoid_: geometry, layout, schema, array terms
 
 **Instance ID**:
@@ -79,9 +83,9 @@ across publisher instances.
 _Avoid_: producer, server, engine
 
 **Publisher instance**:
-One run of a publisher with one description, started by `begin`: its own instance ID,
-frame index from 0, sessions, slots and End. A publisher has at most one active instance;
-earlier ones may still be draining, closing their sessions once nothing of theirs is sent.
+One run of a publisher with one description, started by `begin`. It has its own instance ID,
+frame index from 0, sessions, slots and End. A publisher has at most one active instance.
+Earlier ones may still be draining, closing their sessions once nothing of theirs is sent.
 _Avoid_: incarnation, acquisition, epoch
 
 **Arena**:
@@ -93,7 +97,7 @@ _Avoid_: pool, cache, registration cache
 **Start**:
 The point at which a publisher begins to grant slots, set by the device with `ucx_start`.
 No frame is published before it. An every subscription and a puller join before it and are
-refused after it; a latest subscription joins at any time. A device may fence the start:
+refused after it. A latest subscription joins at any time. A device may fence the start.
 `ucx_start(every, deadline)` waits until that many every sessions and pullers are ready, and
 starts only then.
 _Avoid_: arm, go
@@ -107,7 +111,7 @@ _Avoid_: slot handle, publication, cell
 
 **Lent ring**:
 A source ring whose memory the device keeps as its own buffers, such as a camera's grab
-buffers, set by `lend_source`. Its slots carry no memory: the device publishes each slot from
+buffers, set by `lend_source`. Its slots carry no memory. The device publishes each slot from
 one of its buffers, and the publisher hands that buffer back once the frame's last send has
 completed. The device's own copy into a slot goes away.
 _Avoid_: zero copy, borrowed buffer, external memory
@@ -122,7 +126,7 @@ _Avoid_: packed source ring, log buffer, term
 **Pressure**:
 The condition in which an every subscription has no room for another frame, or no puller of
 a set has room for a range, so the publisher refuses new slots and the device must wait,
-buffer or stop. In an opaque stream the room is checked as each frame is routed: the frame waits
+buffer or stop. In an opaque stream the room is checked as each frame is routed. The frame waits
 for room in its sessions, the frames after it wait in the source, and the device waits once the
 source is full. A puller that is passed over applies none.
 _Avoid_: backpressure, stall, throttle
@@ -139,12 +143,12 @@ A process that receives a UCX stream.
 _Avoid_: client, consumer, sink
 
 **Subscription**:
-What a subscriber holds to receive one UCX stream: one session, its receive ring, and the
-batches delivered from it. It ends when its session ends.
+What a subscriber holds to receive one UCX stream. That is one session, its receive ring, and
+the batches delivered from it. It ends when its session ends.
 _Avoid_: stream (alone), reader, attachment, connection
 
 **Delivery**:
-Which frames a subscription receives: every, latest or pull. It is chosen when subscribing
+Which frames a subscription receives. It is every, latest or pull. It is chosen when subscribing
 and fixed for the subscription.
 _Avoid_: flow policy, flow, ordered, lossless, lossy
 
@@ -155,14 +159,14 @@ _Avoid_: ordered, lossless, reliable
 
 **Latest**:
 Delivery of the newest frames the subscription has room for, skipping the rest. An
-undelivered frame may be replaced by a newer one; a delivered frame never is.
+undelivered frame may be replaced by a newer one. A delivered frame never is.
 _Avoid_: lossy, preview, freshest, conflate
 
 **Pull**:
-Delivery shared by a set of pullers: each frame goes to exactly one puller, a range at a
+Delivery shared by a set of pullers. Each frame goes to exactly one puller, a range at a
 time, and together they receive every frame. The pullers take their ranges in a fixed order,
 and one that has no room for a range when its turn comes is passed over. A puller joins
-before the start. After a pass no rule says which puller has a frame: the records do. Named
+before the start. After a pass no rule says which puller has a frame. The records say it. Named
 after ZeroMQ's PUSH/PULL.
 _Avoid_: group, round-robin fan-out, load balancing
 
@@ -174,7 +178,7 @@ goes to the pullers that remain.
 _Avoid_: block, stripe, shard
 
 **Missing**:
-A frame that no puller of a set received and released: it was in the ring of a puller that
+A frame that no puller of a set received and released. Either it was in the ring of a puller that
 ended before End, or no puller had room for it once its own had gone. Missing frames are
 counted, never sent again, and every puller that reaches End is told the count and ends
 failed.
@@ -208,15 +212,15 @@ The number of slots in a ring. For a packed ring, the most frames it can hold.
 _Avoid_: credit window, queue depth
 
 **Packed ring**:
-The receive ring of a subscription to an opaque stream. It has no slots: each frame is
+The receive ring of a subscription to an opaque stream. It has no slots. Each frame is
 placed directly after the one before it, and one that would cross the ring's end starts at
 its front. Its size in bytes is what is left of the budget after the tables. The publisher
-places each frame and states its position with the frame; the subscriber checks the position
+places each frame and states its position with the frame. The subscriber checks the position
 and takes nothing from the order in which frames arrive.
 _Avoid_: byte ring, variable ring, heap
 
 **Borrow**:
-How every batch is delivered: its views refer to the receive ring directly, so holding
+How every batch is delivered. Its views refer to the receive ring directly, so holding
 them holds receive slots.
 _Avoid_: zero copy, borrowed frame
 
@@ -226,12 +230,12 @@ holds no receive slots and never affects credit.
 _Avoid_: clone, detached batch, copied frame
 
 **View**:
-Anything that refers to a batch's memory: the batch itself, a NumPy array, a record array,
-a DLPack tensor.
+Anything that refers to a batch's memory. That is the batch itself, a NumPy array, a record
+array or a DLPack tensor.
 _Avoid_: alias, retention, borrow token
 
 **Release**:
-The point at which a batch's receive slots may be reused: its last view is gone, and every
+The point at which a batch's receive slots may be reused. Its last view is gone, and every
 event recorded by its GPU views has completed.
 _Avoid_: unpin, return
 
@@ -248,7 +252,7 @@ _Avoid_: poisoned, zombie
 ### How a subscription ends
 
 **Outcome**:
-How a subscription ended, reported once after its last batch: end, failed or cancelled.
+How a subscription ended, reported once after its last batch. It is end, failed or cancelled.
 _Avoid_: end reason, terminal state, last error
 
 **End**:
@@ -257,7 +261,7 @@ everything its delivery entitles it to. For a puller, the set also has no missin
 _Avoid_: eof
 
 **Failed**:
-The outcome when the session ended without the subscriber asking: the publisher died, the
+The outcome when the session ended without the subscriber asking. The publisher died, the
 transport broke, or the subscription was evicted. Also a puller's outcome when its set has
 missing frames, after it received all of its own.
 _Avoid_: aborted
@@ -268,8 +272,9 @@ _Avoid_: interrupted
 
 **Eviction**:
 The publisher ending an every subscription that has held pressure longer than the
-publisher allows. Of a set, it ends the puller the device waits for: the one that holds the
-range or, when no puller has room for a range, the one longest without a frame.
+publisher allows (`PublisherLimits::pressure_timeout`). A timeout of zero never evicts. Of a
+set, it ends the puller the device waits for. That is the puller that holds the range or, when
+no puller has room for a range, the one longest without a frame.
 _Avoid_: kick
 
 **Health**:

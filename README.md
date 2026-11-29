@@ -1,7 +1,7 @@
 # tango-ucx
 
 A bulk data plane for Tango devices, with C++ publishing and C++/Python subscriptions.
-Tango carries discovery and control; UCX carries frames between processes on the same
+Tango carries discovery and control. UCX carries frames between processes on the same
 host or across the network. Payloads can reside in host or CUDA memory.
 
 Use it to send high-rate detector arrays or compressed frames to processing, archival
@@ -10,9 +10,11 @@ application fields, so interpreting it needs no Tango round trip. Memory budgets
 the transport rings, and delivery modes let each application receive every frame,
 keep up with the newest frames or share work with other subscribers.
 
+New to the code? Start with [How tango-ucx works](docs/guide.md).
+
 ## Build
 
-With Pixi >=0.55 installed, run from this checkout:
+Install Pixi 0.55 or later, then run these commands from this checkout.
 
 ```sh
 pixi run build
@@ -23,7 +25,7 @@ PYTHONPATH=build/python pixi run python -c 'import tango_ucx'
 UCX >=1.21, cppTango/PyTango >=10, Python >=3.11, pybind11 and nlohmann_json >=3.12.
 The Python package is built in `build/python/tango_ucx`.
 
-For CUDA source and receive support, use the GPU environment and a compatible NVIDIA driver:
+CUDA source and receive support needs the GPU environment and a compatible NVIDIA driver.
 
 ```sh
 pixi run -e gpu build-gpu
@@ -36,7 +38,7 @@ The GPU environment uses CUDA 12.9 and CuPy >=14, with its own `build-gpu/` tree
 
 The Tango device must expose a tango-ucx publisher. Pass its name or an existing
 PyTango `DeviceProxy` to `every()`, `latest()` or `pull()`.
-For an array stream that is already publishing:
+This example subscribes to an array stream that is already publishing.
 
 ```python
 import tango_ucx
@@ -50,25 +52,25 @@ Run a script with `PYTHONPATH=build/python pixi run python subscriber.py`.
 
 | Delivery | Use for | Joining and pressure |
 |---|---|---|
-| `every(device, ...)` | Archival or processing that requires every frame, in order | Join before start; a full receive ring applies pressure |
-| `latest(device, ...)` | Live views that can skip frames | Join at any time; frames without receive room are skipped |
-| `pull(device, range, ...)` | Sharing processing among a set of pullers | Join before start; each frame goes to one puller, a range at a time |
+| `every(device, ...)` | Archival or processing that requires every frame, in order | Join before start. A full receive ring applies pressure |
+| `latest(device, ...)` | Live views that can skip frames | Join at any time. Frames without receive room are skipped |
+| `pull(device, range, ...)` | Sharing processing among a set of pullers | Join before start. Each frame goes to one puller, a range at a time |
 
 For `every` and `pull`, enable `PublisherLimits::allow_every` in the device, join all
 subscriptions, then start acquisition through the device's application command.
-All pullers use the same range: a whole number of batches that fits each receive ring.
+All pullers use the same range. A range is a whole number of batches that fits each receive ring.
 If no puller has room for a range, the set applies pressure.
 
-`budget` accepts a positive byte count or a size such as `"256MiB"`; ring depth is
+`budget` accepts a positive byte count or a size such as `"256MiB"`. Ring depth is
 derived from it. `batch` limits frames per batch, and `max_wait` limits the wait to
 fill a batch. `latest` also accepts `max_rate` in frames per second.
 Async iteration and callback delivery are available on the same subscription.
-Iteration raises `tango_ucx.Failed` on failure; `outcome` and `health()` report how it ended.
+Iteration raises `tango_ucx.Failed` on failure. `outcome` and `health()` report how it ended.
 
 ### Payloads and ownership
 
 Array streams expose read-only NumPy payloads through `batch.array`. Opaque streams
-carry bytes unchanged, with a separate length for each frame:
+carry bytes unchanged, with a separate length for each frame. This example prints each length.
 
 ```python
 with tango_ucx.latest("example/compressed/1") as subscription:
@@ -78,7 +80,7 @@ with tango_ucx.latest("example/compressed/1") as subscription:
 ```
 
 `batch.records` is a read-only host array for either kind of stream. Batches and their
-views borrow receive memory: holding a batch, NumPy view or DLPack tensor holds its
+views borrow receive memory. Holding a batch, NumPy view or DLPack tensor holds its
 receive storage. Use `batch.copy()` for an independent host copy when processing needs
 to retain data. Release borrowed views promptly so the publisher can reuse the storage.
 
@@ -98,20 +100,38 @@ For complete programs and CUDA stream handling, see the
 ## Publish from a Tango device
 
 The public C++ interfaces are [ucx.h](include/tango-ucx/ucx.h) and
-[tango.h](include/tango-ucx/tango.h). A device integrates them as follows:
+[tango.h](include/tango-ucx/tango.h). A device integrates them in six steps.
 
 1. Register `install_ucx_commands()` and `install_ucx_attributes()` with its Tango class.
-2. Construct a `Publisher` with a `Description` and `PublisherLimits`, then
-   `attach_publisher()` to the device. Set `allow_every` if every delivery or pull is needed.
-3. Let subscriptions join, then call `ucx_start()` when acquisition starts.
-4. `acquire()` a source slot, fill its payload and application fields, and publish it.
+2. Construct a `Publisher` with `PublisherLimits` when the device is created, and
+   `attach_publisher()` it to the device. Set `allow_every` if every delivery or pull is
+   needed. The publisher keeps its UCX resources for the life of the device.
+3. For each acquisition, call `begin(description)`. This starts a new publisher instance,
+   with a new instance ID and frame indices from 0. A `begin` finishes the previous instance,
+   which closes its sessions after their End. `Publisher(description, limits)` constructs and
+   begins in one step.
+4. Let subscriptions join, then call `ucx_start()` when acquisition starts. To wait for the
+   every subscriptions and pullers first, call `ucx_start(count, deadline)`. It starts once
+   that many are ready. At the deadline it returns false without starting.
+5. `acquire()` a source slot, fill its payload and application fields, and publish it.
    An unavailable slot means the application must wait, buffer or stop.
-5. Call `finish()` when publishing ends. Detach the publisher before destroying it.
+6. Call `finish()` when publishing ends. Detach the publisher before destroying it.
 
 For array streams, set element type and shape. For opaque streams, use `Element::Bytes`,
 an empty shape and `max_payload_bytes`, then `publish_bytes(actual_length)` for each slot.
+An opaque stream's host source is a source log. `acquire(deadline, bytes)` claims only
+`bytes` of it. `acquire(deadline)` claims the maximum.
+
+Set `PublisherLimits::lend_source` when the device already has its own buffers, such as a
+camera's grab buffers. `lent_ring()` returns that memory, registered with UCX. The device
+publishes each slot from one of its buffers with `Slot::publish_from(buffer, done)`, and
+`done` runs once no session still reads the buffer. A lent ring is host memory only.
+
 Set `PublisherLimits::gpu` to publish from CUDA source slots and queue writes on the
 GPU stream supplied to the slot.
+
+A start that blocks (`ucx_start(count, deadline)`) must not hold a lock that the device's Open
+command also needs. In a device whose Open runs as Python, the Python GIL is such a lock.
 
 ### Install for another project
 
@@ -119,7 +139,8 @@ GPU stream supplied to the slot.
 pixi run cmake --install build --prefix "$PWD/stage"
 ```
 
-Configure the application with `-DCMAKE_PREFIX_PATH=/path/to/stage` and link the installed target:
+Configure the application with `-DCMAKE_PREFIX_PATH=/path/to/stage`. Then link the installed
+target as shown.
 
 ```cmake
 find_package(tango-ucx CONFIG REQUIRED)
@@ -129,8 +150,8 @@ target_link_libraries(my_device PRIVATE tango-ucx::ucx)
 For CUDA applications, install `build-gpu`, link `tango-ucx::cuda`, and include its
 runtime registration objects with
 `target_sources(my_device PRIVATE $<TARGET_OBJECTS:tango-ucx::cuda>)`.
-The Python package installs under `lib/pythonX.Y/site-packages` in the prefix;
-add that directory to `PYTHONPATH` and use the Python version that built the extension.
+The Python package installs under `lib/pythonX.Y/site-packages` in the prefix.
+Add that directory to `PYTHONPATH` and use the Python version that built the extension.
 
 ## Placement and network selection
 
@@ -143,35 +164,35 @@ must identify its SMT siblings. Explicit assignments reserve the whole physical 
 within the process until the progress thread exits, including after setup failure.
 Unpinned threads and other processes can still use those cores. Give separate
 device-server processes disjoint CPU pools and choose NIC-local CPUs using the topology
-report. Pinning preserves the memory policy; ring NUMA placement still needs checking.
+report. Pinning preserves the memory policy. Ring NUMA placement still needs checking.
 
 Set `PublisherLimits::net_devices` or `SubscriptionOptions::net_devices` to select UCX
 network devices per instance, such as `"mlx5_0:1"` or `"mlx5_0:1,mlx5_1:1"`.
 Python accepts `tango_ucx.every(proxy, net_devices="mlx5_0:1")`, also for `latest` and `pull`.
 The empty default inherits UCX environment/default selection. The selector overrides
 `NET_DEVICES` in that instance's UCX context without changing the process environment.
-UCX chooses transports and rails; shared-memory transports remain available.
+UCX chooses transports and rails. Shared-memory transports remain available.
 Device selection does not reserve bandwidth.
 
 ## Health and CPU use
 
 Publisher and subscription `health()` include counts, pressure, failures, negotiated
 transports and a `topology` snapshot (`Health::topology` in C++). Frame and slot counts
-are sampled about once per millisecond of progress; subscription setup, Ready and
+are sampled about once per millisecond of progress. Subscription setup, Ready and
 outcome changes update immediately. Topology is sampled at setup and once a second.
 
 | Topology field | Meaning |
 |---|---|
-| `cpu`, `numa_node` | Last sampled progress-thread CPU and its NUMA node; unpinned threads can move |
+| `cpu`, `numa_node` | Last sampled progress-thread CPU and its NUMA node. Unpinned threads can move |
 | `allowed_cpus` | Progress thread's Linux CPU list |
 | `sibling_cpus` | CPUs sharing the sampled physical core, including the sampled CPU |
-| `ring_numa_node` | NUMA nodes of the first, middle and last existing host-ring pages; `-1` unknown, including CUDA rings; `-2` mixed |
-| `network_devices` | Observed endpoint network devices and their sysfs NUMA nodes; `-1` for unknown locality |
+| `ring_numa_node` | NUMA nodes of the first, middle and last existing host-ring pages. `-1` means unknown, including CUDA rings. `-2` means mixed |
+| `network_devices` | Observed endpoint network devices and their sysfs NUMA nodes. `-1` means unknown locality |
 
 Ring sampling does not fault pages in, and a single sampled node does not establish
 placement of the whole ring. Observed network devices do not establish which rails
-carry payload traffic; local sessions can report no NIC.
-Read the publisher's snapshot through the read-only Tango attribute `UcxTopology`:
+carry payload traffic. Local sessions can report no NIC.
+The read-only Tango attribute `UcxTopology` returns the publisher's snapshot.
 
 ```python
 import json
@@ -180,12 +201,12 @@ topology = json.loads(proxy.read_attribute("UcxTopology").value)
 ```
 
 Set `TANGO_UCX_IDLE` before creating publishers and subscriptions to choose progress
-loop behavior for the process:
+loop behavior for the process.
 
 | Setting | Behavior |
 |---|---|
 | Unset | Poll for 200 microseconds after the last work, then wait for UCX or application events |
-| `wait` | Wait as soon as a pass finds no work; lower CPU use with a possible wakeup-latency and throughput cost |
+| `wait` | Wait as soon as a pass finds no work. CPU use is lower, at a possible cost in wake-up latency and throughput |
 | `spin` | Poll continuously |
 
 Compare modes at the application's frame rate and latency requirement using the
@@ -202,12 +223,20 @@ pixi run -e gpu test-gpu
 ```
 
 `test` includes the focused Python suite. `check` checks public names against the
-lists in `tools/`, the glossary and target layering. Use `pixi run build-profile`
+lists in `tools/`, the glossary, the wire registry and target layering. `pixi run test-tsan`
+and `pixi run test-asan` run the sanitizer builds. Use `pixi run build-profile`
 for an optimized build with symbols and frame pointers.
 
-- [Architecture and ownership diagrams](docs/diagrams.md)
-- [Terminology and delivery semantics](CONTEXT.md)
-- [Tomography pipeline design](docs/tomography-pipeline.md)
-- [Benchmark method and measurements](docs/benchmarks.md)
+### Documentation
 
-LGPL-3.0-or-later; see [LICENSE](LICENSE).
+| Document | Read it to |
+|---|---|
+| [How tango-ucx works](docs/guide.md) | learn the code, chapter by chapter, with the places that are easy to get wrong |
+| [Glossary](CONTEXT.md) | look up the exact meaning of a term |
+| [Diagrams](docs/diagrams.md) | see the structure, the messages and every state machine |
+| [Decision records](docs/adr/) | understand why the design is as it is |
+| [Roadmap](docs/roadmap.md) | see what comes next, and what is still open |
+| [Benchmarks](docs/benchmarks.md) | see the measurement method and results from 2026-10 |
+| [Tomography pipeline notes](docs/tomography-pipeline.md) | see planning notes for one large application |
+
+The license is LGPL-3.0-or-later. See [LICENSE](LICENSE).
