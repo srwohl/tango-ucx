@@ -18,3 +18,7 @@ target_include_directories(tango-ucx-transport PUBLIC
 target_compile_features(tango-ucx-transport PUBLIC cxx_std_20)
 target_link_libraries(tango-ucx-transport PUBLIC ucx::ucp ucx::ucs Threads::Threads
     PRIVATE tango-ucx::ucm nlohmann_json::nlohmann_json)
+if(TANGO_UCX_TRACE)
+    target_sources(tango-ucx-transport PRIVATE trace.cpp)
+    target_compile_definitions(tango-ucx-transport PRIVATE TANGO_UCX_TRACE)
+endif()
