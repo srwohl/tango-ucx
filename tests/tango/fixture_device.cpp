@@ -109,16 +109,18 @@ class Device : public TANGO_BASE_CLASS
     void publish_bytes(const Tango::DevVarCharArray &a)
     {
         publisher->ucx_start();
-        auto slot = publisher->acquire(std::chrono::steady_clock::now() + std::chrono::seconds(1));
-        if(!slot || a.length() < slot->fields().size())
-            Tango::Except::throw_exception("Refused", "no slot, or no fields", "fixture_device");
-        auto fields = slot->fields();
-        auto bytes = a.length() - fields.size();
-        std::memcpy(fields.data(), a.get_buffer(), fields.size());
-        std::memcpy(slot->payload().data(), a.get_buffer() + fields.size(),
-                    std::min(bytes, slot->payload().size()));
+        if(a.length() < description.field_bytes)
+            Tango::Except::throw_exception("Refused", "no fields", "fixture_device");
+        auto bytes = a.length() - description.field_bytes;
         try
         {
+            auto slot = publisher->acquire(
+                std::chrono::steady_clock::now() + std::chrono::seconds(1), bytes);
+            if(!slot)
+                Tango::Except::throw_exception("Refused", "no slot", "fixture_device");
+            auto fields = slot->fields();
+            std::memcpy(fields.data(), a.get_buffer(), fields.size());
+            std::memcpy(slot->payload().data(), a.get_buffer() + fields.size(), bytes);
             std::move(*slot).publish_bytes(bytes);
         }
         catch(const std::exception &e) // the slot is still held: destroyed here, it is cancelled

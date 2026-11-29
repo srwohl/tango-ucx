@@ -176,9 +176,10 @@ class Publisher
     // starts. False at the deadline, or when the instance finishes first, without starting.
     // True when the instance is started, also by an earlier call.
     bool ucx_start(std::uint32_t every, Deadline);
+    // An array stream's slot. An opaque stream refuses it.
     std::optional<Slot> acquire(Deadline);
-    // An opaque stream's slot of `bytes`, 1 to max_payload_bytes: it takes only those bytes of the
-    // source ring, where acquire(Deadline) takes the maximum. A lent or GPU source ring refuses it.
+    // An opaque stream's slot of `bytes`, 1 to max_payload_bytes. In a host source log it takes
+    // only those bytes. An array stream refuses it.
     std::optional<Slot> acquire(Deadline, std::size_t bytes);
     void finish();
     Health health() const;

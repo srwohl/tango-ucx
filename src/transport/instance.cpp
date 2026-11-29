@@ -170,9 +170,14 @@ int Pub::take_slot(Deadline deadline, std::optional<std::uint64_t> bytes)
 {
     auto done = [&] { return phase.load() >= Phase::Finishing || closed(); };
     int slot_index = grants.pop_until(deadline, done);
-    if(slot_index < 0 || !log.bytes)
+    if(slot_index < 0 || !bytes)
         return slot_index;
-    return claim(slot_index, bytes.value_or(plan.sizes.frame_bytes), deadline) ? slot_index : -1;
+    if(!log.bytes)
+    {
+        slots[slot_index].publication.capacity = *bytes;
+        return slot_index;
+    }
+    return claim(slot_index, *bytes, deadline) ? slot_index : -1;
 }
 // Claim order is routing order. A slot that gets no room by the deadline still takes its place in
 // that order, cancelled with no bytes, so that the loop takes it back.
@@ -213,7 +218,7 @@ bool Pub::claim(std::uint32_t slot_index, std::uint64_t bytes, Deadline deadline
 }
 std::uint64_t Pub::capacity(std::uint32_t slot_index) const
 {
-    return log.bytes ? slots[slot_index].publication.capacity : plan.sizes.frame_bytes;
+    return plan.sizes.opaque ? slots[slot_index].publication.capacity : plan.sizes.frame_bytes;
 }
 // The finisher stores the phase or `stopping` first. A device that read it before then waits by
 // the time this lock is taken, so the notify reaches it.
