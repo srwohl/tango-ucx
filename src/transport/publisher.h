@@ -573,6 +573,9 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     std::uint32_t scan = 0, failed_every = 0, ordinals = 0;
     // The row the last grant pass stopped at: a slot was free, and this row had no room for it.
     std::optional<std::uint32_t> blocked;
+#ifdef TANGO_UCX_TRACE
+    std::uint64_t traced_pressure = 0;
+#endif
     // An opaque stream's: the row the next frame to route waits for, and that frame's size.
     std::optional<std::uint32_t> route_blocked;
     std::uint64_t route_blocked_bytes = 0;
