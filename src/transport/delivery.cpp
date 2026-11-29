@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// The deliveries of an instance (ADR 0002): which session gets which frame, the room each
+// The deliveries of an instance: which session gets which frame, the room each
 // holds for grants, and the rules that combine every, latest and pull. Only these functions
 // read more than one delivery unit.
 #include "publisher.h"

@@ -13,7 +13,7 @@
 
 namespace TangoUcx::wire
 {
-// 0.1 is being worked on until its release (docs/roadmap.md), and may still change. Until 1.0 any
+// 0.1 is being worked on until its release, and may still change. Until 1.0 any
 // version may break the wire, so a document is accepted only at exactly this version. From 1.0,
 // a minor only adds keys and any minor of the same major is accepted.
 inline constexpr std::uint8_t k_major = 0;

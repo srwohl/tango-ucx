@@ -440,9 +440,9 @@ void Pub::on_control(OpMeta *operation, ucs_status_t status)
 }
 namespace
 {
-// What a cause of retirement means for the session (docs/diagrams.md, section 6): the reason its
-// End gives, whether it is sent End at all, and whether it counts as failed, which UcxFailedEvery
-// reports for the sessions that hold the device.
+// What a cause of retirement means for the session: the reason its End gives, whether it is sent
+// End at all, and whether it counts as failed, which UcxFailedEvery reports for the sessions that
+// hold the device.
 struct Retirement
 {
     wire::Reason reason;
