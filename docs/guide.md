@@ -467,7 +467,8 @@ frames credited back.
 - **Latest.** A latest session takes a frame only if three things hold. It has room now. It has
   nothing in flight. Its `max_rate` interval has passed. This is `LatestSessions::takers`. If
   any of the three fails, the frame is a **skip**. A skip is counted and is never an error.
-  Latest never gates a grant.
+  Latest never gates a grant. In a source log, latest sessions are also skipped when no copy is
+  free (chapter 8).
 - **Pull.** The frames are divided into **ranges** of consecutive frame indices. Each range
   goes to one puller. A puller with no room when its turn comes is passed over
   (`PullSet::take_range`).
@@ -523,15 +524,24 @@ is granted.
 - The publisher places each frame and sends its position with it. The subscriber checks the
   position. It takes nothing from the order in which frames arrive.
 - **Source log** (`SourceLog`). The device claims a frame's real size when it acquires, with
-  `acquire(deadline, bytes)`. Claims lie end to end in *claim order*. The loop routes frames in
-  claim order. It releases their bytes oldest first (`Pub::release_log`).
+  `acquire(deadline, bytes)`. Every opaque acquire gives a size. Claims lie end to end in *claim
+  order*. The loop routes frames in claim order. It releases their bytes oldest first
+  (`Pub::release_log`).
+- **Latest copies.** Release is in order, so one slow send would hold every frame behind it. A
+  latest session is therefore sent a copy. Two copies of the maximum follow the log in the same
+  memory (`PublisherPlan::copy_count`). The loop copies a frame into a free copy once and sends
+  it to all latest sessions that take the frame (`Pub::route_frame`). With no copy free, they
+  skip the frame. A copy is free again when its sends complete (`Pub::copy_sends`). A latest
+  session that asks for no rate takes at most one frame every 10 ms (`k_latest_interval_ns`).
+  That bounds the copy cost on the loop.
 - A claim that must wait for room waits in a queue (`SourceLog::waiting`). Only the first claim
   in the queue may take room. A large claim is then never overtaken by smaller ones.
 - An opaque frame waits at routing until each every session and its puller have room for its
   bytes (`Pub::admit`). While it waits, `route_blocked` names the session it waits for.
 
 **In the code.** See `place` and `ring_room` in `tables.h`, `SessionRing::fits_now`,
-`SessionRing::bytes_free`, `SourceLog`, `Pub::claim`, `Pub::release_log` and `Pub::admit`. The
+`SessionRing::bytes_free`, `SourceLog`, `Pub::claim`, `Pub::release_log`, `Pub::admit` and
+`Pub::route_frame`. The
 decision record is [ADR 0006](adr/0006-room-checked-at-routing-and-a-source-log.md).
 
 > [!WARNING]

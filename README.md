@@ -113,14 +113,17 @@ The public C++ interfaces are [ucx.h](include/tango-ucx/ucx.h) and
 4. Let subscriptions join, then call `ucx_start()` when acquisition starts. To wait for the
    every subscriptions and pullers first, call `ucx_start(count, deadline)`. It starts once
    that many are ready. At the deadline it returns false without starting.
-5. `acquire()` a source slot, fill its payload and application fields, and publish it.
+5. `acquire()` a source slot, fill its payload and application fields, and publish it. An
+   opaque stream's acquire gives the frame's size.
    An unavailable slot means the application must wait, buffer or stop.
 6. Call `finish()` when publishing ends. Detach the publisher before destroying it.
 
 For array streams, set element type and shape. For opaque streams, use `Element::Bytes`,
 an empty shape and `max_payload_bytes`, then `publish_bytes(actual_length)` for each slot.
-An opaque stream's host source is a source log. `acquire(deadline, bytes)` claims only
-`bytes` of it. `acquire(deadline)` claims the maximum.
+An opaque stream acquires with `acquire(deadline, bytes)`. Its host source is a source log, and
+the claim takes only `bytes` of it. Latest subscriptions are sent a copy of each frame they take,
+so a slow viewer holds no bytes of the log. Unless they ask for a `max_rate`, they take at most
+one frame every 10 ms.
 
 Set `PublisherLimits::lend_source` when the device already has its own buffers, such as a
 camera's grab buffers. `lent_ring()` returns that memory, registered with UCX. The device

@@ -119,8 +119,8 @@ _Avoid_: zero copy, borrowed buffer, external memory
 **Source log**:
 An opaque stream's host source ring, unless it is lent. The device claims each frame's bytes
 when it acquires the slot, so frames lie end to end in claim order, which is the order they are
-routed in. Their bytes are released oldest first, once each frame's sends have completed. A slot
-acquired without a size claims the largest frame.
+routed in. Their bytes are released oldest first, once each frame's sends to every sessions and
+pullers have completed. Latest sessions are sent a copy, so they hold none of the log.
 _Avoid_: packed source ring, log buffer, term
 
 **Pressure**:
@@ -132,8 +132,8 @@ source is full. A puller that is passed over applies none.
 _Avoid_: backpressure, stall, throttle
 
 **Skip**:
-A frame that a latest subscription does not receive because it had no room. Skipped
-frames are counted and are never an error.
+A frame that a latest subscription does not receive because it had no room, or because its
+publisher had no free copy for it. Skipped frames are counted and are never an error.
 _Avoid_: drop, loss, discard
 
 ### Subscribing

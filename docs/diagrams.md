@@ -223,7 +223,7 @@ flowchart TB
 
     subgraph PUBSIDE["Device process"]
         direction TB
-        P0(["Device: acquire(deadline)"])
+        P0(["Device: acquire(deadline),<br/>with the size if opaque"])
         P1{"Started, not finished,<br/>a source slot free and, in<br/>a source log, room for its bytes?"}
         P2{"Every every session<br/>and the range's puller<br/>have room?"}
         P3["Pressure: wait for Credit"]
@@ -454,7 +454,8 @@ stateDiagram-v2
 
 Slots are routed in the order they were granted, or in a source log the order their bytes were
 claimed, so a slot posted early waits for the ones before it. A source log's slot is free again
-once its bytes are released, and the log releases them oldest first.
+once its bytes are released, and the log releases them oldest first. Latest sessions are sent a
+copy of a source log's frame, so their sends do not hold the slot.
 
 A GPU source slot is written through `gpu_payload` on one GPU stream. Publishing or cancelling
 it records an event on that stream, and the slot is not routed until the event completes. An
