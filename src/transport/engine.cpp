@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "idle.h"
 #include "publisher.h"
+#include "trace.h"
 
 #include <algorithm>
 #include <pthread.h>
@@ -36,6 +37,7 @@ ucs_status_t on_credit(void *arg, const void *header, size_t header_bytes, void 
         return UCS_OK;
 
     // A subscriber cannot release more frames or bytes than the publisher has sent.
+    UCX_TRACE(CreditIn, credit_message.session, credit_message.credit);
     if(!row.ring.credit(credit_message.credit, credit_message.bytes))
         publisher->retire(row_index, RetireCause::Protocol);
     return UCS_OK;
@@ -162,7 +164,8 @@ void Engine::begin(Description description)
     // A device thread waiting in acquire returns at once.
     if(auto previous = instance())
     {
-        previous->phase.finish();
+        if(previous->phase.finish())
+            UCX_TRACE(Phase, previous->instance_id, 2);
         previous->wake_device();
     }
     {
@@ -185,14 +188,20 @@ bool Engine::begin_pass(std::int64_t now)
     if(active && !making)
     {
         if(active->phase.finish())
+        {
+            UCX_TRACE(Phase, active->instance_id, 2);
             active->wake_device();
+        }
         if(!begin_since_ns)
             begin_since_ns = now;
         bool quiet = active->quiet();
         if(!quiet && now - begin_since_ns <= k_close_ns)
             return false;
         if(limits.gpu < 0 && (!quiet || active->quarantined))
+        {
+            UCX_TRACE(ArenaKept, std::uint64_t(arena.base()), active->instance_id);
             active->kept_arena = std::move(arena);
+        }
         active->retire_all();
         draining.push_back(std::move(active));
         active.reset();
@@ -213,12 +222,16 @@ bool Engine::begin_pass(std::int64_t now)
         if(limits.gpu < 0 && arena.bytes() < making->plan.source_bytes)
             try
             {
+                if(arena.bytes())
+                    UCX_TRACE(ArenaReleased, std::uint64_t(arena.base()), arena.bytes());
                 arena.unmap();
                 arena = Region::allocate(context->get(), making->plan.source_bytes);
+                UCX_TRACE(ArenaAllocated, std::uint64_t(arena.base()), arena.bytes());
                 prefaulting = std::async(std::launch::async,
                                          [this, base = arena.base(), bytes = arena.bytes()]
                                          {
                                              prefault(base, bytes);
+                                             UCX_TRACE(ArenaFaulted, std::uint64_t(base), bytes);
                                              poke();
                                          });
             }
@@ -259,6 +272,8 @@ void Engine::make_instance(BeginRequest &request)
         instance->source_memh = arena.memh();
     }
     instance->setup();
+    UCX_TRACE(InstanceBegin, instance->instance_id, std::uint64_t(instance->source_base),
+              instance->plan.source_bytes, instance->plan.slot_count);
     active = instance;
     set_current(std::move(instance));
 }

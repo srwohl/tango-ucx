@@ -4,6 +4,7 @@
 // that open, receive frames and retire, and the passes of the progress loop that drive them.
 // Which session gets which frame is in delivery.cpp.
 #include "publisher.h"
+#include "trace.h"
 
 #include <algorithm>
 #include <bit>
@@ -157,6 +158,8 @@ void Pub::retire_all()
 // nothing sends from an instance that is done.
 void Pub::release_memory() noexcept
 {
+    if(kept_arena.bytes())
+        UCX_TRACE(ArenaReleased, std::uint64_t(kept_arena.base()), kept_arena.bytes());
     gpu_source.unmap();
     kept_arena.unmap();
 }
@@ -171,6 +174,8 @@ int Pub::take_slot(Deadline deadline, std::optional<std::uint64_t> bytes)
 {
     auto done = [&] { return phase.load() >= Phase::Finishing || closed(); };
     int slot_index = grants.pop_until(deadline, done);
+    if(slot_index >= 0)
+        UCX_TRACE(Acquire, instance_id, 0, 0, std::uint32_t(slot_index));
     if(slot_index < 0 || !bytes)
         return slot_index;
     if(!log.bytes)
@@ -295,6 +300,7 @@ void Pub::publish_slot(std::uint32_t slot_index, std::optional<std::uint64_t> ti
     publication.done = std::move(done);
     if(publication.gpu_accessed)
         gpu_runtime()->record(slot.event, publication.gpu_stream);
+    UCX_TRACE(Publish, instance_id, publication.payload_bytes, 0, slot_index);
     post(slot);
 }
 void Pub::hand_back(SourceSlot &slot)
@@ -314,6 +320,7 @@ void Pub::cancel_slot(std::uint32_t slot_index)
     publication.cancel = true;
     if(publication.gpu_accessed)
         gpu_runtime()->record(slot.event, publication.gpu_stream);
+    UCX_TRACE(Cancel, instance_id, 0, 0, slot_index);
     post(slot);
 }
 // Hands a slot to the loop, and ends the loop's wait. The store is sequentially consistent, as
@@ -346,6 +353,7 @@ void Pub::send_end(std::uint32_t row_index)
                                  row.pull ? pull.missing() : 0};
     auto encoded = wire::encode(end_message);
     send_control(row_index, OpKind::End, wire::End, encoded);
+    UCX_TRACE(EndOut, row.session, row.ring.sent);
     row.end = EndNotice::Sent;
     if(row.state == SessionState::Ready)
         row.state = SessionState::Ended;
@@ -387,6 +395,7 @@ void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int
     operation.sent_ns = now;
     operation.copy = copy;
     row.last_send_ns = now;
+    UCX_TRACE(Send, row.session, frame_message.index, frame_message.sequence, slot_index);
     row.ring.record_send(frame_message.position, publication.payload_bytes);
     ++row.in_flight;
     auto offset = publication.source_offset;
@@ -416,6 +425,7 @@ void Pub::on_send(OpMeta *operation, ucs_status_t status)
     std::uint32_t slot_index = operation->slot;
     assert(slot_index < plan.slot_count);
     auto &row = rows[row_index];
+    UCX_TRACE(SendDone, row.session, std::uint64_t(std::int64_t(status)), 0, slot_index);
     count_down(row.in_flight);
     if(operation->copy >= 0)
         count_down(copy_sends[operation->copy]);
@@ -493,6 +503,7 @@ void Pub::retire(std::uint32_t row_index, RetireCause cause)
     auto &row = rows[row_index];
     if(!row.live())
         return;
+    UCX_TRACE(Retire, row.session, std::uint64_t(cause));
     bool held_device = leave_delivery(row);
     ready_rows.remove(row_index);
     auto effect = retirement(cause);
@@ -594,6 +605,15 @@ void Pub::open(ControlEntry &entry)
     last_topology_ns = 0;
     ready_rows.add(row_index);
     join_delivery(row_index, open_message);
+#ifdef TANGO_UCX_TRACE
+    {
+        std::uint64_t label[2] = {};
+        std::memcpy(label, row.label.view().data(), std::min(row.label.view().size(), sizeof label));
+        UCX_TRACE(Open, row.session, instance_id, row.ring.depth,
+                  std::uint32_t(open_message.delivery));
+        UCX_TRACE(Label, row.session, label[0], label[1]);
+    }
+#endif
     count_holding(); // before the reply, so a subscriber that has its reply is counted
     auto encoded = wire::encode(wire::SessionMessage{row.session});
     send_control(row_index, OpKind::Ready, wire::Ready, encoded);
@@ -613,7 +633,10 @@ void Pub::unissue_grants()
     // The grants the device has not taken. It may take one meanwhile: that one stays granted.
     std::uint32_t queued = 0;
     for(int slot_index; (slot_index = grants.try_pop()) >= 0; ++queued)
+    {
+        UCX_TRACE(Ungrant, instance_id, 0, 0, std::uint32_t(slot_index));
         slots[slot_index].granted = false;
+    }
     slots_granted -= queued;
 }
 // Routes the posted slots in grant order and, once a finishing instance has routed every slot,
@@ -627,7 +650,10 @@ bool Pub::route_pass(std::int64_t now)
     while(slots_routed < routable() && route_next(now))
         work = true;
     if(phase.load() == Phase::Finishing && slots_routed == slots_granted)
+    {
         phase.end();
+        UCX_TRACE(Phase, instance_id, 3);
+    }
     if(phase.load() == Phase::Ended)
         send_ends();
     check_members();
@@ -663,6 +689,7 @@ bool Pub::route_next(std::int64_t now)
     slot.in_log = log.bytes != 0;
     if(slot.publication.cancel)
     {
+        UCX_TRACE(RouteCancelled, instance_id, 0, 0, slot_index);
         ++slots_routed; // it uses no frame index, and goes to nobody
         return true;
     }
@@ -684,7 +711,8 @@ GpuEventState Pub::source_state(const SourceSlot &slot) const
 void Pub::fail_source(SourceSlot &slot)
 {
     source_failed = true;
-    phase.finish();
+    if(phase.finish())
+        UCX_TRACE(Phase, instance_id, 2);
     slot.publication.cancel = true;
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
         if(rows[row_index].live())
@@ -698,7 +726,6 @@ void Pub::route_frame(std::uint32_t slot_index, const Recipients &to, std::int64
     auto slot_record = record(slot_index);
     slot_record.set_index(next_frame_index);
     slot_record.set_timestamp(slot.publication.timestamp);
-    ++next_frame_index;
     int copy = -1;
     auto skip = to.skip;
     if(!to.copy.empty())
@@ -713,11 +740,15 @@ void Pub::route_frame(std::uint32_t slot_index, const Recipients &to, std::int64
                         source_at(slot.publication.source_offset), slot.publication.payload_bytes);
         }
     }
+    UCX_TRACE(Route, instance_id, next_frame_index,
+              to.send.size() + (copy >= 0 ? to.copy.size() : 0), slot_index);
     for(auto skipper : skip)
     {
+        UCX_TRACE(Skip, rows[skipper].session, next_frame_index);
         ++skipped;
         ++rows[skipper].skipped;
     }
+    ++next_frame_index;
     // A send may complete at once: the buffer goes back only after the last is issued.
     slot.routing = true;
     for(auto recipient : to.send)
@@ -771,6 +802,7 @@ bool Pub::grant_pass()
         slots[slot_index].granted = true;
         if(!log.bytes) // a log's devices put their slots in order as they claim
             order[slots_granted % plan.slot_count] = slot_index;
+        UCX_TRACE(Grant, instance_id, 0, 0, std::uint32_t(slot_index));
         grants.push(slot_index);
         ++slots_granted;
         work = true;
@@ -855,6 +887,14 @@ void Pub::timer_pass(std::int64_t now)
         else if(timeout && now - row.blocked_since_ns > timeout)
             retire(row_index, RetireCause::Evicted);
     }
+#ifdef TANGO_UCX_TRACE
+    auto pressing = pressure ? rows[*pressure].session : 0;
+    if(pressing != traced_pressure)
+    {
+        traced_pressure = pressing;
+        UCX_TRACE(Pressure, instance_id, pressing);
+    }
+#endif
     publish_health();
 }
 void Pub::publish_health()
@@ -909,6 +949,7 @@ void Pub::quarantine_owner()
 {
     if(quarantined)
         return;
+    UCX_TRACE(Quarantined, instance_id);
     quarantined = true;
     engine->tainted = true;
     self_keep = shared_from_this();

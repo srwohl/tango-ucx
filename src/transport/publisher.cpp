@@ -3,6 +3,7 @@
 // The public Publisher and Slot, which hand their work to the instance and the engine, and the
 // Ucx commands.
 #include "publisher.h"
+#include "trace.h"
 
 #include <algorithm>
 #include <bit>
@@ -160,7 +161,9 @@ void Publisher::ucx_start()
 {
     if(auto pub = p_ ? p_->instance() : nullptr)
     {
-        pub->phase.start();
+        bool before = !pub->phase.was_started();
+        if(pub->phase.start() && before)
+            UCX_TRACE(Phase, pub->instance_id, 1);
         p_->poke();
     }
 }
@@ -175,8 +178,11 @@ bool Publisher::ucx_start(std::uint32_t every, Deadline deadline)
     {
         if(pub->holding.load(std::memory_order_acquire) >= every)
         {
+            bool before = !pub->phase.was_started();
             if(!pub->phase.start()) // a finish won the race
                 return false;
+            if(before)
+                UCX_TRACE(Phase, pub->instance_id, 1);
             p_->poke();
             return true;
         }
@@ -190,7 +196,8 @@ void Publisher::finish()
 {
     if(auto pub = p_ ? p_->instance() : nullptr)
     {
-        pub->phase.finish();
+        if(pub->phase.finish())
+            UCX_TRACE(Phase, pub->instance_id, 2);
         pub->wake_device();
         p_->poke();
     }
