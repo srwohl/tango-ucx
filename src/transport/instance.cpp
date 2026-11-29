@@ -86,6 +86,7 @@ void Pub::setup()
     operations.allocate(this, plan, engine->request_bytes);
     grants.reserve(plan.slot_count);
     pull.setup(plan.slot_count);
+    copy_sends.assign(plan.copy_count, 0);
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
     {
         rows[row_index].pub = this;
@@ -363,7 +364,7 @@ void Pub::start_teardown(std::uint32_t row_index, OpKind kind)
                                                       : ucp_ep_close_nbx(row.ep, &params));
 }
 
-void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int64_t now)
+void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int64_t now, int copy)
 {
     auto &row = rows[row_index];
     auto &slot = slots[slot_index];
@@ -384,18 +385,26 @@ void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int
     auto header_bytes = wire::encode_into(header, frame_message);
     assert(header_bytes); // the plan sizes each header for the largest Frame
     operation.sent_ns = now;
+    operation.copy = copy;
     row.last_send_ns = now;
     row.ring.record_send(frame_message.position, publication.payload_bytes);
     ++row.in_flight;
-    ++slot.sends;
+    auto offset = publication.source_offset;
+    if(copy >= 0)
+    {
+        ++copy_sends[copy];
+        offset = plan.log_bytes + std::uint64_t(copy) * plan.sizes.frame_bytes;
+    }
+    else
+        ++slot.sends;
     // An eager frame cannot land in GPU memory.
     auto params = prepare(operation, row.gpu || limits.gpu >= 0 ? UCP_AM_SEND_FLAG_RNDV : 0);
     params.op_attr_mask |= UCP_OP_ATTR_FIELD_MEMH | UCP_OP_ATTR_FIELD_MEMORY_TYPE;
     params.memh = source_memh;
     params.memory_type = limits.gpu >= 0 ? UCS_MEMORY_TYPE_CUDA : UCS_MEMORY_TYPE_HOST;
     complete_if_done(operation, ucp_am_send_nbx(row.ep, wire::Frame, header.data(), header_bytes,
-                                                source_at(publication.source_offset),
-                                                publication.payload_bytes, &params));
+                                                source_at(offset), publication.payload_bytes,
+                                                &params));
 }
 // UCX calls a completion once, and never for an operation that completed at once, which
 // complete_if_done completes instead: each completes once.
@@ -408,7 +417,9 @@ void Pub::on_send(OpMeta *operation, ucs_status_t status)
     assert(slot_index < plan.slot_count);
     auto &row = rows[row_index];
     count_down(row.in_flight);
-    if(count_down(slots[slot_index].sends) == 0)
+    if(operation->copy >= 0)
+        count_down(copy_sends[operation->copy]);
+    else if(count_down(slots[slot_index].sends) == 0)
         hand_back(slots[slot_index]);
     auto transfer_ns = now_ns() - operation->sent_ns;
     row.transfer_max_ns = std::max(row.transfer_max_ns, transfer_ns);
@@ -559,6 +570,8 @@ void Pub::open(ControlEntry &entry)
     row.session = open_message.session;
     row.min_interval_ns =
         std::int64_t(std::min<std::uint64_t>(open_message.min_interval_ns, INT64_MAX));
+    if(log.bytes && open_message.delivery == wire::Delivery::Latest && !row.min_interval_ns)
+        row.min_interval_ns = k_latest_interval_ns;
     row.label.set({open_message.label.data(), open_message.label_bytes});
     try
     {
@@ -677,7 +690,8 @@ void Pub::fail_source(SourceSlot &slot)
         if(rows[row_index].live())
             retire(row_index, RetireCause::SourceFailed);
 }
-// Gives a published frame the next frame index and sends it to its recipients.
+// Gives a published frame the next frame index and sends it to its recipients. The latest
+// sessions sent a copy share one, and skip the frame when every copy is still being sent.
 void Pub::route_frame(std::uint32_t slot_index, const Recipients &to, std::int64_t now)
 {
     auto &slot = slots[slot_index];
@@ -685,7 +699,21 @@ void Pub::route_frame(std::uint32_t slot_index, const Recipients &to, std::int64
     slot_record.set_index(next_frame_index);
     slot_record.set_timestamp(slot.publication.timestamp);
     ++next_frame_index;
-    for(auto skipper : to.skip)
+    int copy = -1;
+    auto skip = to.skip;
+    if(!to.copy.empty())
+    {
+        auto free = std::ranges::find(copy_sends, 0u);
+        if(free == copy_sends.end())
+            skip = skip | to.copy;
+        else
+        {
+            copy = int(free - copy_sends.begin());
+            std::memcpy(source_at(plan.log_bytes + std::uint64_t(copy) * plan.sizes.frame_bytes),
+                        source_at(slot.publication.source_offset), slot.publication.payload_bytes);
+        }
+    }
+    for(auto skipper : skip)
     {
         ++skipped;
         ++rows[skipper].skipped;
@@ -694,6 +722,9 @@ void Pub::route_frame(std::uint32_t slot_index, const Recipients &to, std::int64
     slot.routing = true;
     for(auto recipient : to.send)
         send_frame(slot_index, recipient, now);
+    if(copy >= 0)
+        for(auto recipient : to.copy)
+            send_frame(slot_index, recipient, now, copy);
     slot.routing = false;
     hand_back(slot);
 }

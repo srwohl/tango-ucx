@@ -31,6 +31,7 @@ struct OpMeta
     OpKind kind = OpKind::Frame;
     bool in_flight = false;
     std::int64_t sent_ns = 0;
+    std::int32_t copy = -1; // a frame sent from a latest copy, not from the slot
 };
 
 // UCX's request prefix, metadata and wire header share one allocation, made once at setup.

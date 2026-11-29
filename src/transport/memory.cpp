@@ -24,6 +24,7 @@ constexpr std::uint64_t k_max_frame = std::uint64_t{1} << 31, k_region_charge = 
 constexpr std::uint64_t k_pub_fixed =
     8ull * (sizeof(wire::Request) + sizeof(wire::Reply)) + 64ull * 384 + 16ull * 1024;
 constexpr std::uint64_t k_sub_fixed = 48ull * 1024;
+constexpr std::uint32_t k_latest_copies = 2;
 std::atomic<std::uint64_t> pinned{0};
 GpuRuntime *registered_gpu = nullptr; // set during static initialization, read after it
 std::uint64_t add(std::initializer_list<std::uint64_t> xs)
@@ -153,11 +154,22 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
                         l.budget, fits, per, p.row_count, p.row_count + 2));
     if(p.sizes.opaque && !l.lend_source && l.gpu < 0)
     {
-        // A log (SourceLog): the budget less the tables, which are sized for frames of 1/256 of
-        // the maximum and take at most an eighth of the budget, as a packed receive ring's are.
-        // It holds at least the frames of the maximum that fixed slots would, and no more bytes
-        // than its entries can fill: a frame of the maximum each, and one skipped at the wrap.
+        // A log (SourceLog): the budget less the copies for latest sessions and the tables, which
+        // are sized for frames of 1/256 of the maximum and take at most an eighth of the budget,
+        // as a packed receive ring's are. It holds at least the frames of the maximum that fixed
+        // slots would, less the copies, and no more bytes than its entries can fill: a frame of
+        // the maximum each, and one skipped at the wrap.
+        p.copy_count = k_latest_copies;
+        auto copies = mul(p.copy_count, p.sizes.frame_bytes);
         auto table = per - p.sizes.frame_bytes;
+        if(room < add({copies, mul(p.row_count + 2ull, per)}))
+            throw std::invalid_argument(std::format(
+                "budget {} holds no source log of {} frames of {} bytes with {} copies for "
+                "latest sessions",
+                l.budget, p.row_count + 2, p.sizes.frame_bytes, p.copy_count));
+        room -= copies;
+        slots = std::max<std::uint64_t>(slots - std::min<std::uint64_t>(slots, p.copy_count),
+                                        p.row_count + 2);
         auto most = std::min<std::uint64_t>((room - mul(slots, p.sizes.frame_bytes)) / table,
                                             k_max_source_slots);
         p.slot_count = std::uint32_t(std::clamp<std::uint64_t>(
@@ -165,10 +177,10 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
             slots, most));
         p.log_bytes = std::min(room - mul(p.slot_count, table),
                                mul(p.slot_count + 1ull, p.sizes.frame_bytes));
-        p.source_bytes = p.log_bytes;
+        p.source_bytes = p.log_bytes + copies;
         p.records_bytes = mul(p.slot_count, p.sizes.record_stride);
         p.ops_bytes = mul(mul(p.slot_count, p.row_count), p.op_stride);
-        p.charge = add({fixed, mul(p.slot_count, table), p.log_bytes});
+        p.charge = add({fixed, mul(p.slot_count, table), p.source_bytes});
         return p;
     }
     p.slot_count = std::uint32_t(slots);

@@ -42,13 +42,18 @@ bool Pub::leave_delivery(const PubRow &row)
     return held_device;
 }
 // Who a published frame goes to: the every sessions, the latest sessions that take it now, and
-// the puller of its range. The other latest sessions skip it. Asked before the slot counts as
-// routed, while the grants not yet routed still hold its frame index. Every sessions and the
-// puller have room: reserved when the slot was granted, or checked by admit.
+// the puller of its range. The other latest sessions skip it. In a log, latest sessions are sent
+// a copy, so that a slow one holds no bytes of the log. Asked before the slot counts as routed,
+// while the grants not yet routed still hold its frame index. Every sessions and the puller have
+// room: reserved when the slot was granted, or checked by admit.
 Recipients Pub::recipients(const SourceSlot &slot, PubRow *puller, std::int64_t now)
 {
     auto takers = latest.takers(*this, slot, now);
-    Recipients to{every.members() | takers, latest.members().without(takers)};
+    Recipients to{every.members(), {}, latest.members().without(takers)};
+    if(log.bytes)
+        to.copy = takers;
+    else
+        to.send = to.send | takers;
     if(puller && puller->live())
         to.send.add(puller->row);
     return to;

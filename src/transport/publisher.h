@@ -438,10 +438,12 @@ class PullSet
     bool can_take_range(const Pub &, std::uint32_t row, bool untaken, std::uint64_t granted,
                         std::uint64_t bytes) const;
 };
-// The sessions a published frame is sent to, and the latest sessions that skip it.
+// The sessions a published frame is sent to, the latest sessions sent a copy of it, and the
+// latest sessions that skip it.
 struct Recipients
 {
     RowSet send;
+    RowSet copy;
     RowSet skip;
 };
 // The phases of a publisher instance. Before the start, sessions join and no slot is granted.
@@ -566,6 +568,8 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     PullSet pull;
     std::uint64_t slots_granted = 0, slots_routed = 0, next_frame_index = 0, skipped = 0;
     std::uint64_t slots_released = 0; // in a log: the routed slots whose bytes are released
+    // In a log: the sends in flight from each latest copy. A copy with none is free.
+    std::vector<std::uint32_t> copy_sends;
     std::uint32_t scan = 0, failed_every = 0, ordinals = 0;
     // The row the last grant pass stopped at: a slot was free, and this row had no room for it.
     std::optional<std::uint32_t> blocked;
@@ -660,7 +664,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     void retire(std::uint32_t, RetireCause);
     void send_end(std::uint32_t);
     void start_teardown(std::uint32_t, OpKind);
-    void send_frame(std::uint32_t, std::uint32_t, std::int64_t);
+    void send_frame(std::uint32_t, std::uint32_t, std::int64_t, int copy = -1);
     void send_control(std::uint32_t, OpKind, std::uint8_t, std::span<const std::byte>);
     void on_send(OpMeta *, ucs_status_t);
     void on_control(OpMeta *, ucs_status_t);
@@ -745,6 +749,9 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
 };
 
 inline constexpr std::int64_t k_close_ns = 2'000'000'000LL, k_quarantine_ns = 1'000'000'000LL;
+// A latest session on a source log that asks for no rate takes at most a frame this often, so
+// that copying frames for it costs the progress loop little.
+inline constexpr std::int64_t k_latest_interval_ns = 10'000'000LL;
 // How often eviction is checked and Health is sampled.
 inline constexpr std::int64_t k_timer_ns = 1'000'000LL;
 // The longest wait of a loop with no instance that has work: a poke, a control request or a
