@@ -44,10 +44,10 @@ template <class Count> Count count_down(Count &count)
         --count;
     return count;
 }
-// A slot's place in its cycle, as the progress loop knows it: the source slot states of
-// docs/diagrams.md, section 8. The loop cannot tell Granted from the diagram's Held, because the
-// device takes a grant from the grant ring without telling it. Posted and Cancelled are the
-// device's word: the slot's `posted` and its publication's `cancel`.
+// A slot's place in its cycle, as the progress loop knows it. The loop cannot tell a granted slot
+// from one the device holds, because the device takes a grant from the grant ring without telling
+// it. Posted and cancelled are the device's word: the slot's `posted` and its publication's
+// `cancel`.
 enum class SlotState : std::uint8_t
 {
     Free,    // no grant, and no send of its frame in flight
@@ -132,8 +132,8 @@ struct SourceLog
     }
 };
 // A session's receive ring, as the publisher keeps account of it. The publisher keeps two
-// positions per ring, what it sent and what the subscriber credited back, and both only increase
-// (ADR 0002). What is between them is still in the subscriber's ring, and the rest is room:
+// positions per ring, what it sent and what the subscriber credited back, and both only increase.
+// What is between them is still in the subscriber's ring, and the rest is room:
 //
 //     credited          sent
 //        |-- unreleased --|-- reserved --|---- free ----|
@@ -225,11 +225,10 @@ struct SessionRing
         return std::min(frames, fit ? fit - 1 : 0);
     }
 };
-// Where a session is in its life: the session states of docs/diagrams.md, section 6. A row is
-// Free until an Open is accepted, Ready while it receives frames, Ended once the instance has
-// ended and the session was sent End (finished), and Retiring from the moment it leaves until
-// its endpoint is closed and the row is Free again. Pressure is not stored: pressure_row()
-// works it out.
+// Where a session is in its life. A row is Free until an Open is accepted, Ready while it receives
+// frames, Ended once the instance has ended and the session was sent End (finished), and Retiring
+// from the moment it leaves until its endpoint is closed and the row is Free again. Pressure is not
+// stored: pressure_row() works it out.
 enum class SessionState : std::uint8_t
 {
     Free,
@@ -257,8 +256,7 @@ enum class Teardown : std::uint8_t
     Closed
 };
 // Why a session retires. The cause decides the reason its End gives, whether it is sent End at
-// all, and whether it counts as failed (the table in docs/diagrams.md, section 6; retirement()
-// in instance.cpp).
+// all, and whether it counts as failed (retirement() in instance.cpp).
 enum class RetireCause : std::uint8_t
 {
     CloseCommand,    // the subscriber sent Close
@@ -320,7 +318,7 @@ struct Observation
 };
 struct Engine;
 struct Pub;
-// The every sessions of an instance (ADR 0002): each takes every frame and gates every grant.
+// The every sessions of an instance: each takes every frame and gates every grant.
 // They join before the first grant, and each grant is one more frame for all of them, so what
 // they have reserved is one position of the instance: its grants not yet routed.
 class EverySessions
@@ -349,7 +347,7 @@ class EverySessions
     RowSet members_;
 };
 struct SourceSlot;
-// The latest sessions of an instance (ADR 0002): each takes a frame when it has room and is due,
+// The latest sessions of an instance: each takes a frame when it has room and is due,
 // and skips it otherwise. They never gate a grant.
 class LatestSessions
 {
@@ -372,7 +370,7 @@ class LatestSessions
   private:
     RowSet members_;
 };
-// The pullers of an instance (ADR 0002): a set that takes each frame once, a range at a time.
+// The pullers of an instance: a set that takes each frame once, a range at a time.
 // Ranges are kept on the frame index, so a cancelled slot, which uses no index, moves every
 // later grant down by one.
 class PullSet
@@ -446,10 +444,10 @@ struct Recipients
     RowSet send;
     RowSet skip;
 };
-// The phases of a publisher instance: docs/diagrams.md, section 5. Before the start, sessions
-// join and no slot is granted. Started, slots are granted while the sessions have room.
-// Finishing, no more slots are granted and the ones not yet acquired are taken back. Ended,
-// every slot the device held is routed, and the sessions are sent End.
+// The phases of a publisher instance. Before the start, sessions join and no slot is granted.
+// Started, slots are granted while the sessions have room. Finishing, no more slots are granted and
+// the ones not yet acquired are taken back. Ended, every slot the device held is routed, and the
+// sessions are sent End.
 enum class Phase : std::uint8_t
 {
     Before,
@@ -671,7 +669,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
 
 // What a publisher keeps for its whole life: the UCX context and worker, the progress thread,
 // the control table and the arena. It drives one active instance and the earlier instances that
-// still close their sessions (ADR 0001).
+// still close their sessions.
 //
 // Its fields fall in groups by the thread that writes them, as an instance's do (Pub): fixed at
 // setup, shared, and the progress loop's own. The other threads are those that use the
