@@ -9,6 +9,8 @@
 
 #include <cstdlib>
 #include <deque>
+#include <future>
+#include <optional>
 #include <random>
 #include <thread>
 
@@ -206,6 +208,89 @@ TEST_CASE("a claim that waits for room is served before the claims that come aft
     waits.join();
     CHECK(first);
     CHECK(publisher.acquire(test::deadline(), quarter));
+}
+
+namespace
+{
+// Every slot of `bytes` the publisher grants, or of the maximum when `bytes` is empty.
+std::deque<Slot> hold_all(Publisher &publisher, std::optional<std::size_t> bytes)
+{
+    std::deque<Slot> held;
+    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    while(auto slot = bytes ? publisher.acquire(brief(), *bytes) : publisher.acquire(brief()))
+        held.push_back(std::move(*slot));
+    return held;
+}
+// An acquire with no deadline, on a thread of its own, as a device that must not drop waits.
+struct Waiter
+{
+    std::promise<bool> got;
+    std::future<bool> result = got.get_future();
+    std::jthread thread;
+    Waiter(Publisher &publisher, std::optional<std::size_t> bytes)
+        : thread(
+              [this, &publisher, bytes]
+              {
+                  auto slot = bytes ? publisher.acquire(Deadline::max(), *bytes)
+                                    : publisher.acquire(Deadline::max());
+                  got.set_value(slot.has_value());
+              })
+    {
+    }
+    // The sleep only gives the thread time to reach its wait. One that returned fails this.
+    bool waits()
+    {
+        return result.wait_for(100ms) == std::future_status::timeout;
+    }
+    bool returned_empty()
+    {
+        return result.wait_for(2s) == std::future_status::ready && !result.get();
+    }
+};
+} // namespace
+
+TEST_CASE("finish wakes every claim that waits for room with no deadline, the first and those "
+          "queued behind it")
+{
+    Publisher publisher(test::opaque_description(k_max), limits());
+    publisher.ucx_start();
+    auto held = hold_all(publisher, k_max / 4);
+    REQUIRE_FALSE(held.empty());
+    Waiter first(publisher, k_max);
+    REQUIRE(first.waits());
+    Waiter second(publisher, k_max / 4);
+    REQUIRE(second.waits());
+    publisher.finish();
+    CHECK(first.returned_empty());
+    CHECK(second.returned_empty());
+}
+
+TEST_CASE("begin wakes a claim that waits for room with no deadline, and the next instance grants")
+{
+    Publisher publisher(test::opaque_description(k_max), limits());
+    publisher.ucx_start();
+    auto held = hold_all(publisher, k_max / 4);
+    REQUIRE_FALSE(held.empty());
+    Waiter claim(publisher, k_max);
+    REQUIRE(claim.waits());
+    std::jthread next([&] { publisher.begin(test::opaque_description(k_max)); });
+    CHECK(claim.returned_empty());
+    held.clear(); // the old instance ends once its slots are back
+    next.join();
+    publisher.ucx_start();
+    CHECK(publisher.acquire(soon(), k_max));
+}
+
+TEST_CASE("finish wakes an acquire that waits for a free slot with no deadline")
+{
+    Publisher publisher(test::small_description(), limits());
+    publisher.ucx_start();
+    auto held = hold_all(publisher, std::nullopt);
+    REQUIRE_FALSE(held.empty());
+    Waiter acquire(publisher, std::nullopt);
+    REQUIRE(acquire.waits());
+    publisher.finish();
+    CHECK(acquire.returned_empty());
 }
 
 TEST_CASE("an array batch gives each frame's bytes too")
