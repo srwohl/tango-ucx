@@ -1,5 +1,11 @@
 # Benchmarks: the plan, and what the library needs for it
 
+> [!NOTE]
+> **Dated, 2026-10.** The measurements below come from the library as it was on 2026-10-10
+> and 2026-10-11. They predate the engine and instance split (ADR 0001), the delivery units
+> (ADR 0002) and the source log (ADR 0006). The method still applies. The numbers in this document have
+> not been updated since.
+
 Status: **a plan, written 2026-10-10, with host bandwidth and per-frame experiments now built,
 and a three-way CUDA IPC delivery comparison added 2026-10-11.**
 The suite lives in its own project, `tango-ucx-benchmarks`, built against the installed package
@@ -40,15 +46,18 @@ Its rules are kept:
 
 **Peer error handling changes the path.** tango-ucx creates its endpoints with
 `UCP_ERR_HANDLING_MODE_PEER` (`Worker::endpoint`, `src/transport/ucp.cpp`); tango-bulk used
-none. With it, UCX 1.22 selects zero-copy rendezvous lanes only on memory domains that can
-invalidate a remote key (`src/ucp/wireup/select.c`). Those are the lanes it stripes over rails.
+none. With peer error handling and rendezvous enabled, UCX 1.22 requires RMA invalidation
+when selecting high-bandwidth RMA lanes and waives the requirement for lanes connected endpoint
+to endpoint. Eligible lanes still have to support the buffers and operation being used.
+[RMA lane criteria](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/ucp/wireup/select.c#L2244-L2262)
+· [Endpoint-to-endpoint exemption](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/ucp/wireup/select.c#L565-L579)
 
-| Transport | Zero-copy rendezvous with peer error handling |
-|---|---|
-| `rc_mlx5`, `dc_mlx5` | Yes, read from the UCX source. Not measured |
-| `rc_verbs` | No support was found in the source. Not measured |
-| CMA | Only with `UCX_CMA_MEMORY_INVALIDATE=y`. Measured |
-| `cuda_ipc` | Yes, read from the UCX source |
+| Transport | How it passes the invalidation check | Evidence |
+|---|---|---|
+| `rc_mlx5`, `rc_verbs` | Connect endpoint to endpoint and qualify for the exemption | Payload protocol still to be measured with peer handling. [RC interface flags](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/uct/ib/rc/base/rc_iface.c#L181-L193) |
+| `dc_mlx5` | Connects to an interface and needs a memory domain with RMA invalidation. The DC policy must also support peer errors | Payload protocol still to be measured. [DC interface flags](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/uct/ib/mlx5/dc/dc_mlx5.c#L230-L263) · [DevX memory-domain flags](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/uct/ib/mlx5/dv/ib_mlx5dv_md.c#L2610-L2626) |
+| CMA | `UCX_CMA_MEMORY_INVALIDATE=y` advertises the flag without implementing invalidation | Host experiment below. [CMA option](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/uct/sm/scopy/cma/cma_md.c#L40-L48) |
+| `cuda_ipc` | Its CUDA memory domain advertises RMA invalidation | [CUDA IPC memory-domain flags](https://github.com/openucx/ucx/blob/8a6b06fb880accbb933a79cda893883872c68d9d/src/uct/cuda/cuda_ipc/cuda_ipc_md.c#L118-L135) · [Measured CUDA-to-CUDA IPC](#cuda-ipc-delivery-comparison-2026-10-11) |
 
 `ucx_perftest -t ucp_am_bw -s 1048576` on the development machine, UCX 1.22, shared memory, one
 run each:
@@ -59,11 +68,11 @@ run each:
 | Peer, with `MM_ERROR_HANDLING=y` as the library sets it | fragmented copy-in, copy-out through SysV | 21,272 |
 | The same, with `UCX_CMA_MEMORY_INVALIDATE=y` | zero-copy read through CMA | 23,226 |
 
-The library's own recorded lanes agree: `sysv/memory,cuda_ipc/cuda`, without CMA. On shared
-memory the copying path costs nothing: in two sweeps of `ucx_perftest` from 16 KiB to 16 MiB,
-with peer error handling it was as fast as without or faster, 9 GiB/s against 6 at 16 MiB. One
-copy on each side runs on two cores; CMA's one copy runs on one. What it costs over RDMA is not
-measured.
+The library reported configured lanes `sysv/memory,cuda_ipc/cuda` in this setup. In two
+single-receiver `ucx_perftest` sweeps from 16 KiB to 16 MiB, the two-copy path matched or
+exceeded CMA throughput, reaching 9 GiB/s against 6 at 16 MiB. The two copies run on
+separate cores. CMA's one copy runs on one core. Host fan-out and the effect of peer handling
+on RDMA throughput remain unmeasured here.
 
 **The 3.7 GiB/s of slice blocks needs both rails** on 2 × 25 GbE: one rail carries 2.9 GiB/s.
 
