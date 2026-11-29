@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Print the events in tango-ucx trace files, from every process, in time order.
 
-A build with -DTANGO_UCX_TRACE=ON writes them when TANGO_UCX_TRACE_DIR is set.
+tango-ucx writes them when TANGO_UCX_TRACE_DIR is set, unless it was built with
+-DTANGO_UCX_TRACE=OFF.
 """
 
 from __future__ import annotations

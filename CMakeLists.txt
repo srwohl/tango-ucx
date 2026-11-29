@@ -18,7 +18,8 @@ find_package(CUDAToolkit QUIET)
 option(TANGO_UCX_CUDA "Build CUDA source and receive support when the toolkit is available" ${CUDAToolkit_FOUND})
 set(TANGO_UCX_SANITIZERS "" CACHE STRING "Comma-separated -fsanitize list")
 option(TANGO_UCX_PROFILING "Keep frame pointers and debug symbols, so perf can attribute time" OFF)
-option(TANGO_UCX_TRACE "Build the event trace that tools/trace.py reads, for watching a stream" OFF)
+# An idle trace costs a few nanoseconds per event, so it is built unless switched off.
+option(TANGO_UCX_TRACE "Build the event trace that tools/trace.py reads, for watching a stream" ON)
 
 find_package(Threads REQUIRED)
 find_package(ucx 1.21 CONFIG REQUIRED)
