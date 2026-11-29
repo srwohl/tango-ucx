@@ -267,7 +267,7 @@ TEST_CASE("a set under random lengths, releases and cancelled slots, with a pull
     {
         auto by = std::chrono::steady_clock::now() + 2ms;
         if(random() % 16 == 0)
-            publisher.acquire(by).reset(); // a cancelled slot
+            (opaque ? publisher.acquire(by, 1) : publisher.acquire(by)).reset(); // cancelled
         auto bytes = 1 + random() % (64 << 10);
         if(auto slot = opaque ? std::nullopt : publisher.acquire(by))
         {

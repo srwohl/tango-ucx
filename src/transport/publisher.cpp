@@ -131,6 +131,8 @@ void Publisher::begin(Description description)
 std::optional<Slot> Publisher::acquire(Deadline deadline)
 {
     auto pub = p_ ? p_->instance() : nullptr;
+    if(pub && pub->plan.sizes.opaque)
+        throw std::logic_error("an opaque stream's acquire gives the frame's size");
     if(!pub || pub->phase.load() >= transport::Phase::Finishing)
         return {};
     int slot_index = pub->take_slot(deadline, {});
@@ -141,9 +143,8 @@ std::optional<Slot> Publisher::acquire(Deadline deadline)
 std::optional<Slot> Publisher::acquire(Deadline deadline, std::size_t bytes)
 {
     auto pub = p_ ? p_->instance() : nullptr;
-    if(pub && !pub->log.bytes)
-        throw std::logic_error(
-            "acquire with a size needs an opaque stream whose host source ring is not lent");
+    if(pub && !pub->plan.sizes.opaque)
+        throw std::logic_error("acquire with a size needs an opaque stream");
     if(pub && (!bytes || bytes > pub->plan.sizes.frame_bytes))
         throw std::invalid_argument(std::format("a frame of {} bytes; an opaque frame has 1 to {}",
                                                 bytes, pub->plan.sizes.frame_bytes));

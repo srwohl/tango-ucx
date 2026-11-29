@@ -124,7 +124,7 @@ inline bool publish_opaque(Publisher &publisher, std::size_t bytes, std::uint64_
                            Deadline by = deadline(), bool sized = false)
 {
     publisher.ucx_start();
-    auto slot = sized ? publisher.acquire(by, bytes) : publisher.acquire(by);
+    auto slot = publisher.acquire(by, sized ? bytes : publisher.description().max_payload_bytes);
     if(!slot)
         return false;
     auto payload = slot->payload();

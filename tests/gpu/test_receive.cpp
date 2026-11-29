@@ -294,7 +294,7 @@ TEST_CASE("GPU source writes arrive unchanged in both host and GPU receive rings
     publisher.ucx_start();
     for(std::size_t bytes : {std::size_t(1), std::size_t(129), std::size_t(65536)})
     {
-        auto slot = publisher.acquire(test::deadline());
+        auto slot = publisher.acquire(test::deadline(), bytes);
         REQUIRE(slot);
         REQUIRE(cudaMemsetAsync(slot->gpu_payload({stream}), 0x5a, bytes, stream) == cudaSuccess);
         std::move(*slot).publish_bytes(bytes);

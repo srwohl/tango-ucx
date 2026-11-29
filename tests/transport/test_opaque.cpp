@@ -133,9 +133,10 @@ TEST_CASE("an opaque frame of zero bytes or over the maximum is refused, and the
     Publisher publisher(test::opaque_description(4096), limits());
     auto sub = test::subscribe(publisher, true, options());
     publisher.ucx_start();
-    auto slot = publisher.acquire(test::deadline());
+    CHECK_THROWS_AS(publisher.acquire(test::deadline()), std::logic_error); // it needs a size
+    auto slot = publisher.acquire(test::deadline(), 4096);
     REQUIRE(slot);
-    CHECK(slot->payload().size() == 4096); // the slot is the most a frame may have
+    CHECK(slot->payload().size() == 4096);
     CHECK_THROWS_AS(std::move(*slot).publish_bytes(0), std::invalid_argument);
     CHECK_THROWS_AS(std::move(*slot).publish_bytes(4097), std::invalid_argument);
     CHECK_THROWS_AS(std::move(*slot).publish(), std::logic_error); // it would send the whole slot
@@ -178,7 +179,7 @@ TEST_CASE("a slot acquired with a size takes only those bytes of the source, and
     auto hold = [&](bool sized)
     {
         std::vector<Slot> slots;
-        while(auto slot = sized ? publisher.acquire(brief(), bytes) : publisher.acquire(brief()))
+        while(auto slot = publisher.acquire(brief(), sized ? bytes : k_max))
             slots.push_back(std::move(*slot));
         return slots.size();
     };
@@ -335,7 +336,7 @@ TEST_CASE("frames of every size sent at once arrive whole and in sequence, each 
         {
             for(std::uint64_t i = 0; i < frames; ++i)
             {
-                auto slot = publisher.acquire(test::deadline());
+                auto slot = publisher.acquire(test::deadline(), bytes(i));
                 if(!slot)
                     break;
                 std::memcpy(slot->payload().data(), &i, sizeof(i));
@@ -788,7 +789,7 @@ TEST_CASE("slots the device holds take no room in a packed ring until they are p
     std::vector<Slot> slots;
     for(std::uint64_t i = 0; i < held; ++i)
     {
-        auto slot = publisher.acquire(soon());
+        auto slot = publisher.acquire(soon(), 64 << 10);
         REQUIRE(slot);
         slots.push_back(std::move(*slot));
     }

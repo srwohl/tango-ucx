@@ -74,7 +74,7 @@ struct SourceSlot
         // Where the payload is sent from: the slot's own memory, or a lent ring's buffer, which
         // `done` hands back to the device once the frame's last send completes.
         std::uint64_t source_offset = 0;
-        // In a log: the bytes claimed, and the log position where the claim ends.
+        // An opaque stream's: the bytes acquired and, in a log, the position where they end.
         std::uint64_t capacity = 0, log_end = 0;
         std::function<void()> done;
         bool gpu_accessed = false; // the device wrote the payload through gpu_payload
@@ -582,7 +582,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
 
     // On a device thread, for a slot it holds (Slot): they read the fixed fields, and write only
     // the slot and its record.
-    // A granted slot, or -1: in a log, with `bytes` claimed, or the most a frame may have.
+    // A granted slot, or -1. An opaque stream's has `bytes`, claimed in its log if it has one.
     int take_slot(Deadline, std::optional<std::uint64_t> bytes);
     bool claim(std::uint32_t, std::uint64_t, Deadline);
     std::uint64_t capacity(std::uint32_t) const;
