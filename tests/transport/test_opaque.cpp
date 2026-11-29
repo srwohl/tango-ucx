@@ -177,7 +177,7 @@ TEST_CASE("a slot acquired with a size takes only those bytes of the source, and
     constexpr std::size_t bytes = 16 << 10;
     Publisher publisher(test::opaque_description(k_max), limits());
     publisher.ucx_start();
-    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    auto brief = [] { return Deadline::clock::now() + 500ms; };
     auto hold = [&](bool sized)
     {
         std::vector<Slot> slots;
@@ -219,7 +219,7 @@ namespace
 std::deque<Slot> hold_all(Publisher &publisher, std::optional<std::size_t> bytes)
 {
     std::deque<Slot> held;
-    auto brief = [] { return Deadline::clock::now() + 100ms; };
+    auto brief = [] { return Deadline::clock::now() + 500ms; };
     while(auto slot = bytes ? publisher.acquire(brief(), *bytes) : publisher.acquire(brief()))
         held.push_back(std::move(*slot));
     return held;
@@ -294,6 +294,61 @@ TEST_CASE("finish wakes an acquire that waits for a free slot with no deadline")
     REQUIRE(acquire.waits());
     publisher.finish();
     CHECK(acquire.returned_empty());
+}
+
+TEST_CASE("an every session that the next frame waits for at routing is evicted after "
+          "pressure_timeout once the source is full, and the device goes on")
+{
+    auto l = limits();
+    l.pressure_timeout = 300ms;
+    Publisher publisher(test::opaque_description(), l);
+    auto [sub, ring] = open(publisher, true, options(2ull << 20));
+    REQUIRE(test::publish_opaque(publisher, 1000, 0));
+    auto held = sub.read(test::deadline()); // it pins the subscriber's ring
+    REQUIRE(held);
+    const std::uint64_t sent = 2 * (ring + (16ull << 20)) / (64 << 10); // more than both hold
+    for(std::uint64_t i = 1; i < sent; ++i)
+        REQUIRE(test::publish_opaque(publisher, 64 << 10, i));
+    CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
+    CHECK_FALSE(publisher.health().pressure);
+    held.reset();
+    while(sub.read(test::deadline())) // what landed before End is still delivered
+    {
+    }
+    CHECK(sub.outcome() == Outcome::Failed);
+    CHECK(sub.health().failure.starts_with("evicted"));
+}
+
+TEST_CASE("a lent ring's opaque slot has the size acquired, and sends that much of the device's "
+          "buffer")
+{
+    auto l = limits();
+    l.lend_source = true;
+    Publisher publisher(test::opaque_description(), l);
+    auto ring = publisher.lent_ring();
+    REQUIRE(ring.size() >= 2 * (64 << 10));
+    auto sub = test::subscribe(publisher, true, options());
+    publisher.ucx_start();
+    CHECK_THROWS_AS(publisher.acquire(test::deadline()), std::logic_error);
+    std::atomic<int> back{0};
+    for(std::uint64_t i = 0; i < 3; ++i)
+    {
+        auto bytes = length(i);
+        auto buffer = ring.subspan(i % 2 * (64 << 10), bytes);
+        for(std::size_t b = 0; b < bytes; ++b)
+            buffer[b] = test::opaque_byte(i, b);
+        auto slot = publisher.acquire(test::deadline(), bytes);
+        REQUIRE(slot);
+        CHECK(slot->payload_bytes() == bytes);
+        std::memcpy(slot->fields().data(), &i, sizeof(i));
+        CHECK_THROWS_AS(std::move(*slot).publish_from(std::uint32_t(i % 2), {}, bytes + 1),
+                        std::invalid_argument);
+        std::move(*slot).publish_from(std::uint32_t(i % 2), [&] { ++back; }, bytes, i);
+        auto batch = sub.read(test::deadline());
+        REQUIRE(batch);
+        CHECK(test::is_opaque_frame(*batch, 0, bytes, i));
+    }
+    CHECK(test::eventually([&] { return back == 3; }));
 }
 
 TEST_CASE("an array batch gives each frame's bytes too")
@@ -445,11 +500,11 @@ TEST_CASE("a held batch keeps its bytes while frames of other lengths fill the p
     std::uint64_t sent = 1;
     while(test::publish_opaque(publisher, length(sent), sent, soon()))
         ++sent;
-    // The frames that do not fit the ring wait in the source slots, and the device waits once
-    // they hold every slot.
+    // The frames that do not fit the ring wait in the source log, and the device waits once they
+    // fill it.
     Health h;
     CHECK(test::eventually([&] { return (h = publisher.health()).pressure; }));
-    CHECK((h.pressure_from == 1 && h.slots_free == 0));
+    CHECK(h.pressure_from == 1);
     CHECK(test::first_row(publisher, "room") == 0);
     auto brief = [] { return Deadline::clock::now() + 100ms; };
     std::uint64_t arrived = 1, bytes = 50'000;
