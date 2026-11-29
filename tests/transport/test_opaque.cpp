@@ -103,7 +103,9 @@ TEST_CASE("opaque frames of 1 byte, an eager size, a rendezvous size and the max
 {
     Publisher publisher(test::opaque_description(k_max), limits(2));
     auto every = test::subscribe(publisher, true, options());
-    auto latest = test::subscribe(publisher, false, options());
+    auto fast = options();
+    fast.max_rate = 1e6; // faster than a latest session's default on a log
+    auto latest = test::subscribe(publisher, false, fast);
     CHECK(every.description().max_payload_bytes == k_max);
     CHECK(every.description().shape.empty());
     std::uint64_t index = 0;
@@ -512,6 +514,27 @@ TEST_CASE("a latest subscription to an opaque stream skips what its packed ring 
     CHECK(sub.health().skipped > 0);
 }
 
+TEST_CASE("a latest session whose send never completes holds a copy, not the source log: the "
+          "device and an every subscriber go on, and later frames skip it")
+{
+    Publisher publisher(test::opaque_description(k_max), limits(2));
+    auto every = test::subscribe(publisher, true, options());
+    test::RawPeer viewer; // a viewer on a slow link: it stops progressing once it is Ready
+    REQUIRE(viewer.open(publisher, false, 4, 4 * k_max) == wire::Ok);
+    REQUIRE(viewer.progress_until([&] { return viewer.count(wire::Ready) == 1; }));
+    const std::uint64_t frames = 4 * (16ull << 20) / (k_max / 2); // about four laps of the log
+    for(std::uint64_t i = 0; i < frames; ++i)
+    {
+        // A rendezvous size, so the send to the viewer waits for it.
+        REQUIRE(test::publish_opaque(publisher, k_max / 2, i, soon(), true));
+        auto batch = every.read(test::deadline());
+        REQUIRE(batch);
+        REQUIRE(test::is_opaque_frame(*batch, 0, k_max / 2, i));
+    }
+    CHECK(publisher.health().skipped >= frames - 2);
+    CHECK_FALSE(publisher.health().pressure);
+}
+
 TEST_CASE("an opaque batch the packed ring cannot hold is cut when the ring is full, and its "
           "subscription is not evicted")
 {
@@ -719,7 +742,8 @@ TEST_CASE("a 256 MiB packed ring holds several hundred frames of about 300 KiB u
         REQUIRE(test::is_opaque_frame(held[i], 0, bytes(i), i));
 }
 
-TEST_CASE("an opaque stream's plans: a log at the source, a packed ring to receive")
+TEST_CASE("an opaque stream's plans: a log and copies for latest sessions at the source, a packed "
+          "ring to receive")
 {
     using namespace TangoUcx::transport;
     auto d = test::opaque_description(9ull << 20);
@@ -728,11 +752,12 @@ TEST_CASE("an opaque stream's plans: a log at the source, a packed ring to recei
                                256, 4096);
     CHECK((p.sizes.opaque && p.sizes.frame_bytes == 9ull << 20));
     CHECK(lent.source_bytes == lent.slot_count * (9ull << 20)); // a lent ring keeps its buffers
-    CHECK((p.log_bytes == p.source_bytes && p.log_bytes >= lent.source_bytes));
+    CHECK(p.copy_count == 2);
+    CHECK((p.source_bytes == p.log_bytes + 2 * (9ull << 20) && p.source_bytes >= lent.source_bytes));
     CHECK(p.slot_count == 1024); // records for frames much smaller than the maximum
     CHECK((p.charge <= 64ull << 20 && p.charge > (64ull << 20) - (1 << 20)));
-    // Against fixed slots, which a lent ring keeps: as many frames of the maximum, and no more
-    // bytes than the log's entries can fill, one frame skipped at the wrap included.
+    // Against fixed slots, which a lent ring keeps: as many frames of the maximum less the copies,
+    // and no more bytes than the log's entries can fill, one frame skipped at the wrap included.
     for(std::uint64_t most : {64ull, 4096ull, 64ull << 10, 1ull << 20, 9ull << 20})
         for(std::uint64_t budget = 1 << 20; budget <= 2ull << 30; budget += budget / 7 + 4096)
             for(std::uint32_t sessions : {1u, 8u})
@@ -750,14 +775,16 @@ TEST_CASE("an opaque stream's plans: a log at the source, a packed ring to recei
                 {
                 }
                 l.lend_source = false;
-                if(!fixed)
+                if(!fixed || fixed->slot_count < sessions + 4)
                 {
-                    CHECK_THROWS_AS(plan_publisher(od, l, 256, 4096), std::invalid_argument);
-                    continue;
+                    if(!fixed)
+                        CHECK_THROWS_AS(plan_publisher(od, l, 256, 4096), std::invalid_argument);
+                    continue; // a budget this small may have no room for the copies
                 }
                 auto log = plan_publisher(od, l, 256, 4096);
-                CHECK(log.log_bytes / most >= fixed->slot_count);
+                CHECK(log.log_bytes / most >= fixed->slot_count - log.copy_count);
                 CHECK(log.log_bytes <= (log.slot_count + 1ull) * most);
+                CHECK(log.source_bytes == log.log_bytes + log.copy_count * most);
                 CHECK(log.charge <= budget);
             }
     SubscriptionOptions o;
