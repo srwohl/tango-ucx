@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "idle.h"
 #include "tables.h"
+#include "trace.h"
 #include "topology.h"
 
 #include <algorithm>
@@ -105,6 +106,7 @@ ucs_status_t on_frame(void *arg, const void *h, size_t hn, void *data, size_t n,
         return rndv ? UCS_ERR_REJECTED : UCS_OK;
     }
     s->rings->bit_set(s->rings->busy, k);
+    UCX_TRACE(Arrive, s->session, f.sequence, f.index, k);
     if(sizes.opaque)
     {
         s->arrived = std::max(s->arrived, f.sequence + 1);
@@ -168,6 +170,7 @@ ucs_status_t on_end(void *arg, const void *h, size_t n, void *, size_t, const uc
     if(wire::decode({static_cast<const std::byte *>(h), n}, m) && m.session == s->session &&
        !s->has_end)
     {
+        UCX_TRACE(EndIn, s->session, m.sequences);
         s->end = m;
         s->has_end = true;
         s->end_at_ns = now_ns();
@@ -359,6 +362,16 @@ void Sub::run()
 }
 void Sub::begin()
 {
+    UCX_TRACE(SubOpen, session, plan.ring_depth, plan.batch_size,
+              std::uint32_t(range ? wire::Delivery::Pull
+                                  : every ? wire::Delivery::Every : wire::Delivery::Latest));
+#ifdef TANGO_UCX_TRACE
+    {
+        std::uint64_t label[2] = {};
+        std::memcpy(label, options.label.data(), std::min(options.label.size(), sizeof label));
+        UCX_TRACE(Label, session, label[0], label[1]);
+    }
+#endif
     try
     {
         ep =
@@ -382,6 +395,7 @@ void Sub::send_credit(std::uint64_t credit)
     auto *o = ctrl_op(0);
     if(!ep || o->in_flight)
         return;
+    UCX_TRACE(CreditOut, session, credit);
     credit_header = wire::encode(wire::CreditMessage{session, credit, freed});
     o->kind = 0;
     o->in_flight = true;
@@ -445,6 +459,7 @@ void Sub::fail(std::string_view why)
 void Sub::landed(std::uint32_t k)
 {
     rings->bit_set(rings->landed, k);
+    UCX_TRACE(Landed, session, 0, 0, k);
     last_landed_ns = now_ns();
 }
 // A packed ring's frame of sequence q, at the position its header states. It lies after every
@@ -522,6 +537,7 @@ void Sub::deliver(std::uint32_t k, std::uint32_t n)
     auto &b = rings->batches[k];
     b.first_sequence = assembled;
     b.frames = n;
+    UCX_TRACE(Batch, session, assembled, n, k);
     for(std::uint32_t i = 0; i < n; ++i)
     {
         rings->bit_clear(rings->landed, k + i);
@@ -592,6 +608,7 @@ void Sub::release_batch(std::uint32_t k)
     if(k >= plan.ring_depth)
         return;
     auto &row = rings->batches[k];
+    UCX_TRACE(Release, session, row.first_sequence, row.frames, k);
     for(std::uint32_t i = 0; i < row.frames; ++i)
         rings->bit_set(rings->returned, (row.first_sequence + i) % plan.ring_depth);
     row.frames = 0;
@@ -921,6 +938,7 @@ std::optional<Batch> Subscription::read(Deadline d)
     int k = s_->queue.pop_until(d, [&] { return s_->outcome.load() != 0; });
     if(k < 0)
         return {};
+    UCX_TRACE(Read, s_->session, 0, 0, std::uint32_t(k));
     return Batch(s_->rings, std::uint32_t(k));
 }
 std::optional<Outcome> Subscription::outcome() const
