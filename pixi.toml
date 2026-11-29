@@ -6,6 +6,7 @@ name = "tango-ucx"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 requires-pixi = ">=0.55"
+preview = ["pixi-build"]
 
 [dependencies]
 cmake = "*"
@@ -24,6 +25,38 @@ numpy = "*"
 dlpack = "*"
 nlohmann_json = ">=3.12"
 bitshuffle = ">=0.5.2,<0.6"
+
+# The conda package that other workspaces depend on by path, such as tango-ucx = { path = "tango-ucx" }.
+[package]
+name = "tango-ucx"
+version = "0.1.0"
+description = "Frames between Tango devices and their subscribers over UCX"
+license = "LGPL-3.0-or-later"
+
+[package.build.backend]
+name = "pixi-build-cmake"
+version = "*"
+
+[package.build.config]
+extra-args = ["-DBUILD_TESTING=OFF", "-DTANGO_UCX_CUDA=OFF"]
+
+[package.host-dependencies]
+cpptango = ">=10.0"
+cppzmq = "*"
+ucx = ">=1.21"
+nlohmann_json = ">=3.12"
+python = "*" # the consuming workspace's build variant picks the version
+pybind11 = ">=3.1,<4"
+dlpack = "*"
+
+# The installed CMake config finds nlohmann_json and Tango, and Tango's finds cppzmq. The Python
+# module imports tango and numpy.
+[package.run-dependencies]
+python = "*"
+nlohmann_json = ">=3.12"
+cppzmq = "*"
+pytango = ">=10.0"
+numpy = "*"
 
 [feature.gpu.dependencies]
 cuda-version = "12.9.*"
