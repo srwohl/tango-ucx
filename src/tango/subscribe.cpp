@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include "join.h"
+
 #include <tango-ucx/tango.h>
 #include <transport.h>
 #include <wire.h>
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <format>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 namespace TangoUcx
@@ -59,14 +62,20 @@ std::string command(Tango::DeviceProxy &proxy, const std::string &name, std::str
     proxy.command_inout(name, in) >> reply;
     return reply;
 }
-Subscription subscribe(Tango::DeviceProxy &proxy, bool every, SubscriptionOptions options,
+// Joins the instance `stream` names, or, without one, the instance UcxStream names now.
+Subscription subscribe(Tango::DeviceProxy &proxy, std::optional<std::string_view> stream,
+                       Deadline deadline, bool every, SubscriptionOptions options,
                        std::uint32_t range = 0)
 {
     auto names = discover(proxy);
-    std::string stream;
-    proxy.read_attribute("UcxStream") >> stream;
+    std::string read;
+    if(!stream)
+    {
+        proxy.read_attribute("UcxStream") >> read;
+        stream = read;
+    }
     auto pending =
-        transport::prepare(transport::parse_ucx_stream(stream), every, std::move(options), range);
+        transport::prepare(transport::parse_ucx_stream(*stream), every, std::move(options), range);
     auto reply = command(proxy, names.open, pending.open_message());
     // Close uses its own copy of the proxy: it may run after the caller's proxy is gone, and it
     // sets the timeout from the close deadline without touching the caller's.
@@ -79,23 +88,38 @@ Subscription subscribe(Tango::DeviceProxy &proxy, bool every, SubscriptionOption
         wire::Reply r;
         return wire::parse(command(*link, name, document), r) && r.status == wire::Ok;
     };
-    return std::move(pending).start(
-        reply, std::chrono::steady_clock::now() + std::chrono::seconds(5), std::move(closer));
+    return std::move(pending).start(reply, deadline, std::move(closer));
+}
+Deadline in_five_seconds()
+{
+    return std::chrono::steady_clock::now() + std::chrono::seconds(5);
 }
 } // namespace
 
 Subscription every(Tango::DeviceProxy &proxy, SubscriptionOptions options)
 {
-    return subscribe(proxy, true, std::move(options));
+    return subscribe(proxy, {}, in_five_seconds(), true, std::move(options));
 }
 Subscription latest(Tango::DeviceProxy &proxy, SubscriptionOptions options)
 {
-    return subscribe(proxy, false, std::move(options));
+    return subscribe(proxy, {}, in_five_seconds(), false, std::move(options));
 }
 Subscription pull(Tango::DeviceProxy &proxy, std::uint32_t range, SubscriptionOptions options)
 {
     if(!range)
         throw std::invalid_argument("a puller's range is at least one frame");
-    return subscribe(proxy, false, std::move(options), range);
+    return subscribe(proxy, {}, in_five_seconds(), false, std::move(options), range);
 }
+namespace detail
+{
+Subscription join(Tango::DeviceProxy &proxy, std::string_view stream, Deadline deadline,
+                  const FollowerOptions &options)
+{
+    using Delivery = FollowerOptions::Delivery;
+    if(options.delivery == Delivery::Pull && !options.range)
+        throw std::invalid_argument("a puller's range is at least one frame");
+    return subscribe(proxy, stream, deadline, options.delivery == Delivery::Every,
+                     options.subscription, options.delivery == Delivery::Pull ? options.range : 0);
+}
+} // namespace detail
 } // namespace TangoUcx

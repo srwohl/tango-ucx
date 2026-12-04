@@ -18,7 +18,9 @@ namespace
 using json = nlohmann::ordered_json;
 constexpr std::string_view k_open = "tango-ucx-open", k_close = "tango-ucx-close",
                            k_reply = "tango-ucx-reply", k_stream = "tango-ucx-stream",
-                           k_sessions = "tango-ucx-sessions";
+                           k_sessions = "tango-ucx-sessions", k_ended = "tango-ucx-ended";
+// By Outcome, from End.
+constexpr std::array<std::string_view, 3> k_outcome_names{"end", "failed", "cancelled"};
 constexpr std::array<std::string_view, 11> k_element_names{
     "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "bytes"};
 constexpr std::array<std::string_view, 13> k_status_names{
@@ -197,6 +199,7 @@ std::string format(const StreamMessage &m)
     const auto &d = m.description;
     json j = {{"interface", interface(k_stream)},
               {"instance_id", m.instance_id},
+              {"instance_number", m.instance_number},
               {"element", k_element_names.at(std::size_t(d.element))}};
     // An opaque stream has no shape, so a 3.0 subscriber, which needs one, refuses it before Open.
     if(d.max_payload_bytes)
@@ -238,6 +241,16 @@ std::string format(const SessionsMessage &m)
                  {"instance_id", m.instance_id},
                  {"missing", m.missing},
                  {"sessions", std::move(sessions)}});
+}
+std::string format(const EndedMessage &m)
+{
+    json j = {{"interface", interface(k_ended)},
+              {"instance_id", m.instance_id},
+              {"instance_number", m.instance_number}};
+    if(m.outcome)
+        j["outcome"] = k_outcome_names.at(std::size_t(*m.outcome) - std::size_t(Outcome::End));
+    j.update({{"frames", m.frames}, {"missing", m.missing}});
+    return dump(j);
 }
 std::string format(const Topology &topology)
 {
@@ -285,11 +298,41 @@ Status parse(std::string_view doc, StreamMessage &m)
             return Malformed;
         m.description.shape.push_back(extent.get<std::uint64_t>());
     }
+    // A publisher that does not count its instances leaves the key out.
+    if(j.contains("instance_number") &&
+       !unsigned_key(j, "instance_number", std::numeric_limits<std::uint64_t>::max(),
+                     m.instance_number))
+        return Malformed;
     m.description.element = Element(e - k_element_names.begin());
     m.description.field_bytes = std::uint32_t(field_bytes);
     m.description.field_dtype = dtype;
     m.description.application_text = text;
     m.max_sessions = std::uint32_t(sessions);
+    return Ok;
+}
+Status parse(std::string_view doc, EndedMessage &m)
+{
+    auto j = parse_json(doc);
+    std::string_view name, outcome;
+    if(auto st = check_interface(j, name); st != Ok)
+        return st;
+    m = {};
+    constexpr auto max64 = std::numeric_limits<std::uint64_t>::max();
+    bool ok = name == k_ended && unsigned_key(j, "instance_id", max64, m.instance_id) &&
+              unsigned_key(j, "instance_number", max64, m.instance_number) &&
+              unsigned_key(j, "frames", max64, m.frames) &&
+              unsigned_key(j, "missing", max64, m.missing);
+    // Only an instance that has ended has an outcome.
+    if(!ok || j.contains("outcome") != (m.instance_id != 0))
+        return Malformed;
+    if(m.instance_id)
+    {
+        auto o = std::ranges::find(k_outcome_names,
+                                   string_key(j, "outcome", 16, outcome) ? outcome : "");
+        if(o == k_outcome_names.end())
+            return Malformed;
+        m.outcome = Outcome(std::size_t(Outcome::End) + std::size_t(o - k_outcome_names.begin()));
+    }
     return Ok;
 }
 Status parse(std::string_view doc, Request &r)
@@ -411,6 +454,7 @@ std::array<std::byte, 40> encode(const EndMessage &m)
     put64(b.data() + 8, m.sequences);
     put64(b.data() + 16, m.frames);
     b[24] = std::byte(m.reason);
+    b[25] = std::byte(m.outcome);
     put64(b.data() + 32, m.missing);
     return b;
 }
@@ -418,8 +462,9 @@ bool decode(std::span<const std::byte> b, EndMessage &m)
 {
     if(b.size() < 40)
         return false;
-    m = {get64(b.data()), get64(b.data() + 8), get64(b.data() + 16),
-         Reason(std::to_integer<unsigned>(b[24])), get64(b.data() + 32)};
+    m = {get64(b.data()),      get64(b.data() + 8),
+         get64(b.data() + 16), Reason(std::to_integer<unsigned>(b[24])),
+         get64(b.data() + 32), std::to_integer<std::uint8_t>(b[25])};
     return true;
 }
 } // namespace TangoUcx::wire
@@ -451,6 +496,7 @@ Offer parse_ucx_stream(std::string_view document)
     Offer offer{std::move(m.description), {}, m.instance_id};
     offer.limits.allow_every = m.allow_every;
     offer.limits.max_sessions = m.max_sessions;
+    offer.instance_number = m.instance_number;
     return offer;
 }
 } // namespace TangoUcx::transport

@@ -26,6 +26,7 @@ Publisher::begin
 Publisher::ucx_start
 Publisher::acquire
 Publisher::finish
+Publisher::on_instance
 Publisher::health
 Publisher::description
 Publisher::lent_ring
@@ -60,6 +61,7 @@ Subscription::read
 Subscription::outcome
 Subscription::fd
 Subscription::description
+Subscription::instance_id
 Subscription::close
 Subscription::health
 Batch
@@ -73,6 +75,11 @@ Batch::gpu
 Batch::copy
 Batch::gpu_view
 Outcome
+InstanceEvent
+InstanceEvent::kind
+InstanceEvent::instance_id
+InstanceEvent::instance_number
+InstanceEvent::document
 GpuStream
 GpuStream::handle
 GpuView
@@ -83,6 +90,20 @@ GpuView::frames
 every
 latest
 pull
+FollowerOptions
+FollowerOptions::delivery
+FollowerOptions::range
+FollowerOptions::subscription
+FollowerOptions::join
+FollowerOptions::runs
+FollowerOptions::poll
+Run
+Run::instance_id
+Run::instance_number
+Run::subscription
+Run::missed
+Follower
+Follower::next
 
 # Both: what Health reports
 Health::frames

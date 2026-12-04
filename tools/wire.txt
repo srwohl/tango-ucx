@@ -9,7 +9,7 @@
 #   - a removed entry becomes `retired` and its name is never used again.
 #
 # key <document> <name> <type>             a JSON key; documents: open close reply stream
-#                                          sessions (sessions.row: each entry of "sessions")
+#                                          sessions (sessions.row: each entry of "sessions") ended
 #                                          topology (topology.device: each network device)
 # enum <name> <value>                      sent by name, never by number
 # field <message> <offset> <name> <type>   a little-endian data-plane field; `reserved` is
@@ -39,6 +39,7 @@ key reply detail string                    # some refusals
 
 key stream interface string
 key stream instance_id u64
+key stream instance_number u64          # absent: the publisher did not say
 key stream element enum:element
 key stream shape list:u64                  # array streams
 key stream max_payload_bytes u64           # opaque streams
@@ -63,6 +64,13 @@ key sessions.row skipped u64
 key sessions.row transfer_max_us u64
 key sessions.row transport string
 key sessions.row passes u64
+
+key ended interface string
+key ended instance_id u64
+key ended instance_number u64
+key ended outcome enum:outcome             # absent while instance_id is 0
+key ended frames u64
+key ended missing u64
 
 key topology cpu i32
 key topology numa_node i32
@@ -89,6 +97,9 @@ enum element i64
 enum element f32
 enum element f64
 enum element bytes
+enum outcome end
+enum outcome failed
+enum outcome cancelled
 enum status ok
 enum status malformed
 enum status version
@@ -121,5 +132,6 @@ field EndMessage 0 session u64
 field EndMessage 8 sequences u64
 field EndMessage 16 frames u64
 field EndMessage 24 reason enum:reason     # by number: Unspecified 0, then Finished, Evicted, Protocol, Closing
-field EndMessage 25 - reserved7
+field EndMessage 25 outcome enum:outcome   # the instance's, by number: 0 when none is stated, then End, Failed, Cancelled
+field EndMessage 26 - reserved6
 field EndMessage 32 missing u64

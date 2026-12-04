@@ -18,24 +18,36 @@
 
 namespace TangoUcx::test
 {
-// fixture_device as a separate -nodb device server process, one per test process, stopped by the
-// static destructor.
+// fixture_device as a separate -nodb device server process: one per test process, stopped by the
+// static destructor, and others a test starts itself.
 class DeviceServer
 {
   public:
     static DeviceServer &instance()
     {
-        static DeviceServer server;
+        static DeviceServer server(free_port());
         return server;
+    }
+    // The device's name on a server at `port`, before the server is there.
+    static std::string device(int port)
+    {
+        return "127.0.0.1:" + std::to_string(port) + "/test/ucx/1#dbase=no";
     }
     const std::string &device() const
     {
         return device_;
     }
+    // Returns once the server at `port` is ready.
+    explicit DeviceServer(int port)
+    {
+        start(port);
+    }
+    ~DeviceServer()
+    {
+        stop();
+    }
     DeviceServer(const DeviceServer &) = delete;
     DeviceServer &operator=(const DeviceServer &) = delete;
-
-  private:
     // A port the kernel reports free. Ports 45000 to 45999 are left to other checkouts on this
     // machine, which pick from that range.
     static int free_port()
@@ -58,9 +70,10 @@ class DeviceServer
                 return port;
         }
     }
-    DeviceServer()
+
+  private:
+    void start(int port)
     {
-        int port = free_port();
         int fds[2];
         if(::pipe(fds) != 0 || (pid_ = ::fork()) < 0)
             throw std::runtime_error("could not start the device server");
@@ -86,9 +99,9 @@ class DeviceServer
         ::close(fds[1]);
         await_ready(fds[0]);
         ::close(fds[0]);
-        device_ = "127.0.0.1:" + std::to_string(port) + "/test/ucx/1#dbase=no";
+        device_ = device(port);
     }
-    ~DeviceServer()
+    void stop()
     {
         if(pid_ <= 0)
             return;

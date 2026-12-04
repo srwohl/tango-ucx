@@ -9,7 +9,12 @@
 #include <nlohmann/json.hpp>
 #include <tango/tango.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
 #include <thread>
 
 using namespace TangoUcx;
@@ -356,4 +361,123 @@ TEST_CASE("a sequencer whose archiver never joins does not start the capture")
         CHECK(a->indices.empty());
         CHECK(a->outcome == Outcome::End);
     }
+}
+
+namespace
+{
+std::vector<std::uint64_t> read_all(Subscription &sub, std::optional<Outcome> &outcome)
+{
+    std::vector<std::uint64_t> indices;
+    for(auto until = in(); !(outcome = sub.outcome()) && std::chrono::steady_clock::now() < until;)
+        if(auto batch = sub.read(in(1s)))
+            for(std::size_t i = 0; i < batch->frames(); ++i)
+                indices.push_back(batch->index(i));
+    return indices;
+}
+} // namespace
+
+TEST_CASE("a follower joins each instance as it begins, and its session tells a completed run from "
+          "one stopped early")
+{
+    auto proxy = device();
+    proxy.set_timeout_millis(10'000);
+    Follower follower(proxy, {.subscription = {.budget = 1 << 20, .batch = 4, .label = "saver"}});
+
+    // The instance active as the follower starts has not started: the follower joins it.
+    auto first = follower.next(in());
+    REQUIRE(first);
+    CHECK(first->instance_id() == instance_id(proxy));
+    CHECK(first->instance_number() == 1);
+    REQUIRE(first->subscription());
+    command(proxy, "Start", 10);
+    std::optional<Outcome> outcome;
+    CHECK(read_all(*first->subscription(), outcome).size() == 10);
+    CHECK(outcome == Outcome::End);
+    first.reset(); // closes its session, so Prepare need not wait for it
+
+    // Stopped early: the session received every frame published, and is cancelled.
+    command(proxy, "Prepare", 2);
+    auto second = follower.next(in());
+    REQUIRE(second);
+    CHECK(second->instance_id() == instance_id(proxy));
+    REQUIRE(second->subscription());
+    CHECK(publish(proxy, 3) == 3);
+    proxy.command_inout("Stop");
+    CHECK(read_all(*second->subscription(), outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(outcome == Outcome::Cancelled);
+    second.reset();
+    CHECK_FALSE(follower.next(in(1s))); // each instance once, however often it is read
+}
+
+TEST_CASE("a follower at its bound joins the next instance only once a run is gone, and reports "
+          "one it could not join as missed")
+{
+    auto proxy = device();
+    proxy.set_timeout_millis(10'000);
+    Follower follower(proxy, {.subscription = {.budget = 1 << 20}, .runs = 1});
+    auto held = follower.next(in());
+    REQUIRE(held);
+    REQUIRE(held->subscription());
+    held->subscription()->close(in()); // the session is gone, but the run still counts
+
+    command(proxy, "Prepare", 2);
+    auto started = instance_id(proxy);
+    CHECK_FALSE(follower.next(in(1s))); // at the bound: not joined
+    command(proxy, "Start", 5);         // and the device does not wait for it
+    held.reset();
+    auto missed = follower.next(in());
+    REQUIRE(missed);
+    CHECK(missed->instance_id() == started);
+    CHECK_FALSE(missed->subscription());
+    CHECK_FALSE(missed->missed().empty());
+
+    // A follower that starts while an instance runs skips it: it began before anyone followed.
+    Follower late(proxy, {.subscription = {.budget = 1 << 20}});
+    CHECK_FALSE(late.next(in(1s)));
+}
+
+TEST_CASE("a follower reports an instance that began and ended between two of its reads as missed")
+{
+    test::DeviceServer server(test::DeviceServer::free_port()); // its instance numbers from 1
+    Tango::DeviceProxy proxy(server.device());
+    proxy.set_timeout_millis(10'000);
+    Follower follower(proxy, {.subscription = {.budget = 1 << 20}, .poll = 3s});
+    auto first = follower.next(in());
+    REQUIRE(first);
+    REQUIRE(first->subscription());
+    CHECK(first->instance_number() == 1);
+    first.reset();
+
+    proxy.command_inout("Begin"); // 2 begins, and the next Begin cancels it, before the next read
+    proxy.command_inout("Begin");
+    auto missed = follower.next(in());
+    REQUIRE(missed);
+    CHECK(missed->instance_number() == 2);
+    CHECK(missed->instance_id() == 0);
+    CHECK_FALSE(missed->subscription());
+    CHECK_FALSE(missed->missed().empty());
+    auto third = follower.next(in());
+    REQUIRE(third);
+    CHECK(third->instance_number() == 3);
+    CHECK(third->instance_id() == instance_id(proxy));
+    CHECK(third->subscription());
+}
+
+TEST_CASE("a follower made before its device server joins the server's first instance at once")
+{
+    auto port = test::DeviceServer::free_port();
+    Tango::DeviceProxy proxy(test::DeviceServer::device(port));
+    proxy.set_timeout_millis(10'000);
+    Follower follower(proxy, {.subscription = {.budget = 1 << 20}});
+    test::DeviceServer server(port);
+    auto started = std::chrono::steady_clock::now();
+    auto run = follower.next(in());
+    REQUIRE(run);
+    CHECK(std::chrono::steady_clock::now() - started < 2s); // well inside a start fence
+    REQUIRE(run->subscription());
+    CHECK(run->instance_number() == 1);
+    command(proxy, "Start", 3);
+    std::optional<Outcome> outcome;
+    CHECK(read_all(*run->subscription(), outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(outcome == Outcome::End);
 }

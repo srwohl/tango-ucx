@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "idle.h"
 #include "tables.h"
-#include "trace.h"
 #include "topology.h"
+#include "trace.h"
 
 #include <algorithm>
 #include <chrono>
@@ -363,8 +363,9 @@ void Sub::run()
 void Sub::begin()
 {
     UCX_TRACE(SubOpen, session, plan.ring_depth, plan.batch_size,
-              std::uint32_t(range ? wire::Delivery::Pull
-                                  : every ? wire::Delivery::Every : wire::Delivery::Latest));
+              std::uint32_t(range   ? wire::Delivery::Pull
+                            : every ? wire::Delivery::Every
+                                    : wire::Delivery::Latest));
 #ifdef TANGO_UCX_TRACE
     {
         std::uint64_t label[2] = {};
@@ -584,7 +585,21 @@ void Sub::decide(std::int64_t now)
             if(end.missing) // a puller's own part is whole, and the set's is not
                 fail(std::format("{} frames reached no puller", end.missing));
             bool complete = !end.missing && (!every || end.sequences == 0 || !gap);
-            outcome.store(int(complete ? TangoUcx::Outcome::End : TangoUcx::Outcome::Failed));
+            // A whole session takes the instance's outcome: a device that stopped early cancelled
+            // it, though this session received all that was published.
+            auto result = complete ? TangoUcx::Outcome::End : TangoUcx::Outcome::Failed;
+            if(complete && end.outcome == std::uint8_t(TangoUcx::Outcome::Cancelled))
+                result = TangoUcx::Outcome::Cancelled;
+            else if(complete && end.outcome && end.outcome != std::uint8_t(TangoUcx::Outcome::End))
+            {
+                fail(end.outcome == std::uint8_t(TangoUcx::Outcome::Failed)
+                         ? std::string("the publisher's instance failed")
+                         : std::format("the publisher's instance ended with outcome {}, which this "
+                                       "subscriber does not know",
+                                       int(end.outcome)));
+                result = TangoUcx::Outcome::Failed;
+            }
+            outcome.store(int(result));
             queue.signal();
             return;
         }
@@ -956,6 +971,12 @@ const Description &Subscription::description() const
     if(!s_)
         throw std::logic_error("moved subscription");
     return s_->offer.description;
+}
+std::uint64_t Subscription::instance_id() const
+{
+    if(!s_)
+        throw std::logic_error("moved subscription");
+    return s_->offer.instance_id;
 }
 void Subscription::close(Deadline d)
 {

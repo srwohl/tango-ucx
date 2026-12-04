@@ -107,6 +107,9 @@ struct StreamMessage
     Description description;
     bool allow_every = false;
     std::uint32_t max_sessions = 0;
+    // Counts the publisher's instances from 1, so a follower can order them and see one it missed.
+    // 0: the publisher did not say.
+    std::uint64_t instance_number = 0;
 };
 // The UcxSessions attribute: the sessions of one Health sample.
 struct SessionRow
@@ -127,15 +130,27 @@ struct SessionsMessage
     std::uint64_t missing = 0; // the frames no puller of the set received
 };
 
+// The UcxEnded attribute: the latest publisher instance to end, once no session is owed an End.
+// Before any has ended, instance_id is 0 and there is no outcome.
+struct EndedMessage
+{
+    std::uint64_t instance_id = 0, instance_number = 0;
+    std::optional<Outcome> outcome;
+    std::uint64_t frames = 0;  // published by the instance
+    std::uint64_t missing = 0; // that no puller of its set received
+};
+
 std::string format(const OpenMessage &);
 std::string format(const CloseMessage &);
 std::string format(const Reply &);
 std::string format(const StreamMessage &);
 std::string format(const SessionsMessage &);
+std::string format(const EndedMessage &);
 std::string format(const Topology &);
 Status parse(std::string_view, Request &);
 bool parse(std::string_view, Reply &);
 Status parse(std::string_view, StreamMessage &);
+Status parse(std::string_view, EndedMessage &);
 // Whether UcxStream carries a text unchanged. It must be UTF-8 and no longer than k_max_text.
 bool valid_text(std::string_view);
 std::string_view status_name(Status);
@@ -163,13 +178,16 @@ struct CreditMessage
 {
     std::uint64_t session = 0, credit = 0, bytes = 0;
 };
-// The reason is byte 24, and the seven bytes after it are reserved: zero when sent, ignored when
-// read. `missing` is a set's, the frames no puller received: 0 in every End but a puller's.
+// The reason is byte 24 and the instance's outcome byte 25; the six bytes after them are
+// reserved: zero when sent, ignored when read. `missing` is a set's, the frames no puller
+// received: 0 in every End but a puller's. `outcome` is the instance's as its End is sent, as the
+// device stated it (Ended's, in UcxEnded): 0 when none is stated.
 struct EndMessage
 {
     std::uint64_t session = 0, sequences = 0, frames = 0;
     Reason reason = FinishedReason;
     std::uint64_t missing = 0;
+    std::uint8_t outcome = 0;
 };
 
 std::array<std::byte, 8> encode(const SessionMessage &);

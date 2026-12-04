@@ -161,10 +161,11 @@ void Engine::begin(Description description)
     request->description = std::move(description);
     auto done = request->done.get_future();
     std::lock_guard serial(begin_serial);
-    // A device thread waiting in acquire returns at once.
+    // A device thread waiting in acquire returns at once. An instance its device did not finish
+    // was cancelled.
     if(auto previous = instance())
     {
-        if(previous->phase.finish())
+        if(previous->phase.finish(Outcome::Cancelled))
             UCX_TRACE(Phase, previous->instance_id, 2);
         previous->wake_device();
     }
@@ -187,7 +188,7 @@ bool Engine::begin_pass(std::int64_t now)
         return false;
     if(active && !making)
     {
-        if(active->phase.finish())
+        if(active->phase.finish(Outcome::Cancelled))
         {
             UCX_TRACE(Phase, active->instance_id, 2);
             active->wake_device();
@@ -271,11 +272,53 @@ void Engine::make_instance(BeginRequest &request)
         instance->source_base = arena.base();
         instance->source_memh = arena.memh();
     }
+    instance->instance_number = ++instances;
     instance->setup();
     UCX_TRACE(InstanceBegin, instance->instance_id, std::uint64_t(instance->source_base),
               instance->plan.source_bytes, instance->plan.slot_count);
     active = instance;
-    set_current(std::move(instance));
+    set_current(instance);
+    // It answers Open from here on, and the device has not had it to start: Begun comes first.
+    tell({InstanceEvent::Kind::Begun, instance->instance_id, instance->instance_number,
+          wire::format(instance->stream_message())});
+}
+bool Engine::ended_pass()
+{
+    bool work = false;
+    auto check = [&](Pub &instance)
+    {
+        if(instance.ended_told || !instance.ended())
+            return;
+        instance.ended_told = true;
+        auto document = wire::format(instance.ended_message());
+        {
+            std::lock_guard lock(ended_lock);
+            ended_document = document;
+        }
+        tell({InstanceEvent::Kind::Ended, instance.instance_id, instance.instance_number,
+              std::move(document)});
+        work = true;
+    };
+    if(active)
+        check(*active);
+    for(auto &instance : draining)
+        check(*instance);
+    return work;
+}
+// The callback only queues, so the loop may call it holding the lock. One that throws loses its
+// event, not the loop.
+void Engine::tell(InstanceEvent event)
+{
+    std::lock_guard lock(instance_lock);
+    if(!on_instance)
+        return;
+    try
+    {
+        on_instance(event);
+    }
+    catch(...)
+    {
+    }
 }
 // Opens go to the active instance, which checks the instance ID. Closes go to the instance that
 // holds the session.
@@ -345,6 +388,7 @@ void Engine::run()
         }
         for(auto &instance : draining)
             work |= instance->retire_pass(now);
+        work |= ended_pass(); // before a done or quarantined instance leaves
         work |= std::erase_if(draining,
                               [](const std::shared_ptr<Pub> &instance)
                               {

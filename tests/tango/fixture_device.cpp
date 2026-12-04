@@ -82,6 +82,13 @@ class Device : public TANGO_BASE_CLASS
         sessions = std::uint32_t(rows);
         init_device();
     }
+    // Begins the next instance of the same publisher, which counts it on, cancelling the last
+    // if it is unfinished.
+    void begin()
+    {
+        frames = {};
+        publisher->begin(description);
+    }
     // Publishes n frames from a thread of the device, as fast as its sessions allow, then ends
     // the publisher instance.
     void start(Tango::DevLong n)
@@ -169,12 +176,26 @@ class DeviceClass : public Tango::DeviceClass
                                                d.publisher->finish();
                                                return c.insert();
                                            }));
+        command_list.push_back(new Command("Begin", Tango::DEV_VOID, Tango::DEV_VOID,
+                                           [](Command &c, Device &d, const CORBA::Any &)
+                                           {
+                                               d.begin();
+                                               return c.insert();
+                                           }));
         command_list.push_back(new Command("Prepare", Tango::DEV_LONG, Tango::DEV_VOID,
                                            [](Command &c, Device &d, const CORBA::Any &in)
                                            {
                                                Tango::DevLong n = 0;
                                                c.extract(in, n);
                                                d.prepare(n);
+                                               return c.insert();
+                                           }));
+        // Ends the publisher instance early: its sessions that received every frame published,
+        // and UcxEnded, say cancelled.
+        command_list.push_back(new Command("Stop", Tango::DEV_VOID, Tango::DEV_VOID,
+                                           [](Command &c, Device &d, const CORBA::Any &)
+                                           {
+                                               d.publisher->finish(Outcome::Cancelled);
                                                return c.insert();
                                            }));
         command_list.push_back(new Command("Start", Tango::DEV_LONG, Tango::DEV_VOID,

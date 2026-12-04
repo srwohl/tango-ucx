@@ -461,7 +461,8 @@ enum class Phase : std::uint8_t
 // and so does begin() on its caller's thread; only the progress loop ends it. Each step is one
 // compare-and-swap, so a start and a finish that race cannot both win: an instance that is
 // finishing is never started. It also keeps whether the instance was ever started, which the
-// phase alone cannot say once it is finishing: Health reports it.
+// phase alone cannot say once it is finishing: Health reports it. And it keeps the outcome the
+// finish that won stated, set in the same step, so whoever sees the instance finishing sees it.
 class InstancePhase
 {
   public:
@@ -473,6 +474,12 @@ class InstancePhase
     {
         return (state_.load(std::memory_order_acquire) & k_started) != 0;
     }
+    // The outcome the winning finish stated; none before a finish.
+    std::optional<Outcome> stated() const
+    {
+        auto bits = (state_.load(std::memory_order_acquire) & k_outcome) >> k_outcome_shift;
+        return bits ? std::optional(Outcome(bits)) : std::nullopt;
+    }
     // Before to Started. True when the instance is started, also by an earlier call; false
     // when it is finishing or has ended.
     bool start()
@@ -483,32 +490,37 @@ class InstancePhase
             return true;
         return phase_of(expected) == Phase::Started;
     }
-    // Before or Started to Finishing. True when this call finished it.
-    bool finish()
+    // Before or Started to Finishing, with the outcome its caller states. True when this call
+    // finished it; a later finish changes neither the phase nor the outcome.
+    bool finish(Outcome outcome)
     {
+        auto finishing = std::uint8_t(std::uint8_t(Phase::Finishing) |
+                                      (std::uint8_t(outcome) << k_outcome_shift));
         auto current = state_.load(std::memory_order_acquire);
         while(phase_of(current) < Phase::Finishing)
-            if(state_.compare_exchange_weak(current,
-                                            std::uint8_t(Phase::Finishing) | (current & k_started),
+            if(state_.compare_exchange_weak(current, finishing | (current & k_started),
                                             std::memory_order_acq_rel))
                 return true;
         return false;
     }
     // Finishing to Ended: the progress loop, once every granted slot is routed. Nobody else
-    // moves an instance on from Finishing, so a plain store keeps the started bit.
+    // moves an instance on from Finishing, so a plain store keeps the started bit and the outcome.
     void end()
     {
         auto current = state_.load(std::memory_order_acquire);
-        state_.store(std::uint8_t(Phase::Ended) | (current & k_started), std::memory_order_release);
+        state_.store(std::uint8_t(Phase::Ended) | (current & ~k_phase), std::memory_order_release);
     }
 
   private:
-    // The phase in the low bits and, in the top bit, whether the instance was ever started. One
-    // atomic, so the two always change, and are read, together.
-    static constexpr std::uint8_t k_started = 0x80;
+    // The phase in the low two bits, the stated outcome in the next two, and, in the top bit,
+    // whether the instance was ever started. One atomic, so they always change, and are read,
+    // together.
+    static constexpr std::uint8_t k_phase = 0x03, k_outcome = 0x0c, k_outcome_shift = 2,
+                                  k_started = 0x80;
+    static_assert(std::uint8_t(Outcome::Cancelled) << k_outcome_shift <= k_outcome);
     static Phase phase_of(std::uint8_t state)
     {
-        return Phase(state & ~k_started);
+        return Phase(state & k_phase);
     }
     std::atomic<std::uint8_t> state_{std::uint8_t(Phase::Before)};
 };
@@ -529,6 +541,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     Description description;
     PublisherLimits limits;
     std::uint64_t instance_id = 0;
+    std::uint64_t instance_number = 0; // the publisher's instances, counted from 1
     PublisherPlan plan;
     // The source ring: a region of the engine's arena, or this instance's own GPU memory. The
     // pointers stay set when the memory is released (release_memory).
@@ -583,6 +596,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     std::int64_t last_topology_ns = 0;
     bool quarantined = false;
     bool source_failed = false;
+    bool ended_told = false; // its Ended was given to the engine
     std::shared_ptr<Pub> self_keep;
 
     Pub(std::shared_ptr<Engine>, Description, PublisherPlan);
@@ -622,6 +636,11 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     // Nothing of this instance is being sent, nor can be: the device returned every slot it
     // acquired, every send completed and every ready session was sent End.
     bool quiet() const;
+    // Ended for its followers: no session is still owed an End, or it was quarantined. Quiet, and
+    // no retiring session waits to be sent its End.
+    bool ended() const;
+    wire::EndedMessage ended_message() const;
+    wire::StreamMessage stream_message() const; // on any thread: only fixed fields
     bool done() const; // Ended, and every session closed
     void retire_all();
     void count_holding();
@@ -718,10 +737,18 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     std::shared_ptr<BeginRequest> begin_request;
     bool begin_closed = false; // shutdown has refused what is left
     std::atomic<bool> begin_posted{false};
+    // The device's instance callback (Publisher::on_instance). The loop calls it holding the
+    // lock, so whoever replaces it waits for a call in progress.
+    std::mutex instance_lock;
+    std::function<void(const InstanceEvent &)> on_instance;
+    // The UcxEnded document: the loop writes it, and attribute reads take it.
+    mutable std::mutex ended_lock;
+    std::string ended_document;
 
     // The progress loop's own.
     std::shared_ptr<Pub> active;
     std::vector<std::shared_ptr<Pub>> draining;
+    std::uint64_t instances = 0; // made so far: the next one's number is one more
     std::int64_t begin_since_ns = 0;
     std::shared_ptr<BeginRequest> making; // taken, waiting for its arena
     std::future<void> prefaulting;        // faulting in a new arena's pages
@@ -745,6 +772,9 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     void shutdown();
     bool begin_pass(std::int64_t);
     void make_instance(BeginRequest &);
+    // Tells the device of each instance that has newly ended for its followers.
+    bool ended_pass();
+    void tell(InstanceEvent);
     bool control_pass();
     bool busy() const;
     Pub *owner_of(std::uint64_t session) const;

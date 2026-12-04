@@ -5,9 +5,14 @@
 #include <memory.h>
 #include <ucp.h>
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -63,7 +68,7 @@ TEST_CASE("a publisher made with limits only has no instance until begin")
     every.close(test::deadline());
 }
 
-TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, and End for the "
+TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, and an end for the "
           "earlier instance's sessions")
 {
     Publisher publisher(test::small_description(), test::small_limits(3));
@@ -86,7 +91,7 @@ TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, 
     auto indices = read_to_outcome(earlier, outcome);
     CHECK(indices == std::vector<std::uint64_t>{0, 1, 2});
     REQUIRE(outcome);
-    CHECK(*outcome == Outcome::End);
+    CHECK(*outcome == Outcome::Cancelled); // nobody finished the earlier instance
 
     auto later = test::subscribe(publisher, true);
     test::publish_one(publisher);
@@ -196,4 +201,158 @@ TEST_CASE("a publisher with no instance waits without polling")
     REQUIRE(wire::parse(transport::handle(publisher, wire::format(wire::CloseMessage{7})), reply));
     CHECK(reply.status == wire::UnknownSession);
     CHECK(std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(50));
+}
+
+namespace
+{
+// What a device's on_instance callback queues, for a test to wait on.
+struct Events
+{
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<InstanceEvent> list;
+
+    std::function<void(const InstanceEvent &)> callback()
+    {
+        return [this](const InstanceEvent &e)
+        {
+            std::lock_guard lock(m);
+            list.push_back(e);
+            cv.notify_all();
+        };
+    }
+    // The event of this kind and instance number, once it has come.
+    std::optional<InstanceEvent> wait(InstanceEvent::Kind kind, std::uint64_t number,
+                                      std::chrono::milliseconds within = std::chrono::seconds(5))
+    {
+        std::unique_lock lock(m);
+        std::optional<InstanceEvent> found;
+        cv.wait_for(lock, within,
+                    [&]
+                    {
+                        for(const auto &e : list)
+                            if(e.kind == kind && e.instance_number == number)
+                                found = e;
+                        return found.has_value();
+                    });
+        return found;
+    }
+    std::size_t count()
+    {
+        std::lock_guard lock(m);
+        return list.size();
+    }
+};
+wire::EndedMessage ended_of(const std::string &document)
+{
+    wire::EndedMessage m;
+    REQUIRE(wire::parse(document, m) == wire::Ok);
+    return m;
+}
+} // namespace
+
+TEST_CASE(
+    "each instance tells Begun, then Ended with the outcome its device stated, numbered from 1")
+{
+    using Kind = InstanceEvent::Kind;
+    Publisher publisher(test::small_limits());
+    Events events;
+    publisher.on_instance(events.callback());
+    CHECK(ended_of(transport::ucx_ended(publisher)).instance_id == 0);
+
+    // Begun is queued before begin returns, so before the device can start the instance.
+    publisher.begin(test::small_description());
+    REQUIRE(events.count() == 1);
+    auto begun = events.wait(Kind::Begun, 1);
+    REQUIRE(begun);
+    CHECK(begun->instance_id == test::offer_of(publisher).instance_id);
+    CHECK(begun->document == transport::ucx_stream(publisher));
+    wire::StreamMessage stream;
+    REQUIRE(wire::parse(begun->document, stream) == wire::Ok);
+    CHECK(stream.instance_number == 1);
+
+    // A run its device finishes after the last frame ends with end, once its session was sent End.
+    auto every = test::subscribe(publisher, true);
+    for(int i = 0; i < 3; ++i)
+        test::publish_one(publisher);
+    CHECK_FALSE(events.wait(Kind::Ended, 1, std::chrono::milliseconds(100)));
+    publisher.finish();
+    auto ended = events.wait(Kind::Ended, 1);
+    REQUIRE(ended);
+    CHECK(ended->instance_id == begun->instance_id);
+    CHECK(ended->document == transport::ucx_ended(publisher));
+    auto first = ended_of(ended->document);
+    CHECK((first.instance_id == begun->instance_id && first.instance_number == 1));
+    CHECK((first.outcome == Outcome::End && first.frames == 3 && first.missing == 0));
+    // Ended does not mean the subscriber has its frames: it still reads them, then End.
+    std::optional<Outcome> outcome;
+    CHECK(read_to_outcome(every, outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(outcome == Outcome::End);
+    every.close(test::deadline());
+
+    // A run its device stops early is cancelled, and so is its whole session.
+    publisher.begin(test::small_description());
+    REQUIRE(events.wait(Kind::Begun, 2));
+    auto second = test::subscribe(publisher, true);
+    test::publish_one(publisher);
+    publisher.finish(Outcome::Cancelled);
+    publisher.finish(); // the first finish wins
+    REQUIRE(events.wait(Kind::Ended, 2));
+    CHECK(read_to_outcome(second, outcome) == std::vector<std::uint64_t>{0});
+    CHECK(outcome == Outcome::Cancelled);
+    second.close(test::deadline());
+    auto stopped = ended_of(transport::ucx_ended(publisher));
+    CHECK((stopped.instance_number == 2 && stopped.outcome == Outcome::Cancelled));
+    CHECK(stopped.frames == 1);
+
+    // A begin that finds the instance unfinished cancels it.
+    publisher.begin(test::small_description());
+    test::publish_one(publisher);
+    publisher.begin(test::small_description());
+    auto third = events.wait(Kind::Ended, 3);
+    REQUIRE(third);
+    CHECK((ended_of(third->document).outcome == Outcome::Cancelled &&
+           ended_of(third->document).frames == 1));
+    REQUIRE(events.wait(Kind::Begun, 4));
+    {
+        // One Begun and at most one Ended for each instance, and its Begun first.
+        std::lock_guard lock(events.m);
+        for(std::uint64_t n = 1; n <= 4; ++n)
+        {
+            auto begun_at = std::ranges::find_if(events.list, [&](const auto &e)
+                                                 { return e.instance_number == n; });
+            REQUIRE(begun_at != events.list.end());
+            CHECK(begun_at->kind == Kind::Begun);
+            CHECK(std::ranges::count_if(events.list, [&](const auto &e)
+                                        { return e.instance_number == n; }) == (n < 4 ? 2 : 1));
+        }
+    }
+}
+
+TEST_CASE(
+    "on_instance can be replaced and cleared, and a callback that throws loses only its event")
+{
+    using Kind = InstanceEvent::Kind;
+    Publisher publisher(test::small_limits());
+    std::atomic<int> thrown{0};
+    publisher.on_instance(
+        [&](const InstanceEvent &)
+        {
+            ++thrown;
+            throw std::runtime_error("full");
+        });
+    publisher.begin(test::small_description());
+    publisher.finish();
+    REQUIRE(test::eventually([&] { return thrown == 2; }));
+    // The loop goes on: the publisher still makes instances and answers.
+    Events events;
+    publisher.on_instance(events.callback());
+    publisher.begin(test::small_description());
+    REQUIRE(events.wait(Kind::Begun, 2));
+    publisher.on_instance({});
+    publisher.finish();
+    // UcxEnded still follows the instances without a callback.
+    CHECK(test::eventually(
+        [&] { return ended_of(transport::ucx_ended(publisher)).instance_number == 2; }));
+    CHECK(events.count() == 1);
 }

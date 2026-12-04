@@ -192,15 +192,24 @@ bool Publisher::ucx_start(std::uint32_t every, Deadline deadline)
     }
     return pub->phase.was_started();
 }
-void Publisher::finish()
+void Publisher::finish(Outcome outcome)
 {
+    if(outcome != Outcome::End && outcome != Outcome::Cancelled && outcome != Outcome::Failed)
+        throw std::invalid_argument("an instance ends with end, failed or cancelled");
     if(auto pub = p_ ? p_->instance() : nullptr)
     {
-        if(pub->phase.finish())
+        if(pub->phase.finish(outcome))
             UCX_TRACE(Phase, pub->instance_id, 2);
         pub->wake_device();
         p_->poke();
     }
+}
+void Publisher::on_instance(std::function<void(const InstanceEvent &)> f)
+{
+    if(!p_)
+        throw std::logic_error("moved publisher");
+    std::lock_guard lock(p_->instance_lock);
+    p_->on_instance = std::move(f);
 }
 std::span<std::byte> Publisher::lent_ring() const
 {
@@ -285,9 +294,16 @@ std::shared_ptr<Pub> required_instance(const std::shared_ptr<Engine> &p)
 } // namespace
 std::string ucx_stream(const Publisher &publisher)
 {
-    auto pub = required_instance(publisher.p_);
-    return wire::format(wire::StreamMessage{pub->instance_id, pub->description,
-                                            pub->limits.allow_every, pub->limits.max_sessions});
+    return wire::format(required_instance(publisher.p_)->stream_message());
+}
+// Answers also while no instance has begun or ended: then its instance_id is 0.
+std::string ucx_ended(const Publisher &publisher)
+{
+    if(!publisher.p_)
+        throw std::logic_error("moved publisher");
+    std::lock_guard lock(publisher.p_->ended_lock);
+    return publisher.p_->ended_document.empty() ? wire::format(wire::EndedMessage{})
+                                                : publisher.p_->ended_document;
 }
 // Formatted on the calling thread, from the loop's fixed Health copy.
 std::string ucx_sessions(const Publisher &publisher)

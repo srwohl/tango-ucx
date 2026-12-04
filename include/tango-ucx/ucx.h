@@ -98,6 +98,21 @@ struct Health
     std::string transport, failure;
     Topology topology; // sampled on the progress thread, at setup and once a second
 };
+// A publisher instance's beginning and end, as its progress thread sees them. Begun: the instance
+// answers Open, before the device can start it; the document is its UcxStream. Ended: the
+// instance has ended and no session is owed an End, or it was quarantined; the document is
+// its UcxEnded. One instance gives one of each, Begun first.
+struct InstanceEvent
+{
+    enum class Kind : std::uint8_t
+    {
+        Begun,
+        Ended
+    };
+    Kind kind = Kind::Begun;
+    std::uint64_t instance_id = 0, instance_number = 0;
+    std::string document;
+};
 
 class Publisher;
 class Batch;
@@ -113,6 +128,7 @@ class PendingSubscription;
 std::string handle(Publisher &, std::string_view);
 std::string ucx_stream(const Publisher &);
 std::string ucx_sessions(const Publisher &);
+std::string ucx_ended(const Publisher &);
 // A GPU batch's one hold: when its last copy ends, the batch's event is recorded on the stream.
 std::shared_ptr<void> begin_gpu_view(const Batch &, GpuStream);
 const void *gpu_payload(const Batch &, std::size_t);
@@ -181,7 +197,17 @@ class Publisher
     // An opaque stream's slot of `bytes`, 1 to max_payload_bytes. In a host source log it takes
     // only those bytes. An array stream refuses it.
     std::optional<Slot> acquire(Deadline, std::size_t bytes);
-    void finish();
+    // Ends the active instance with the outcome the device states: End after its last frame, or
+    // Cancelled when it stopped early. The first finish wins. A begin that finds the instance
+    // unfinished cancels it, and a failed GPU source or a frame no puller received fails it,
+    // whatever the device stated. Each session's End carries the outcome, and a session that
+    // received all that was published ends with it.
+    void finish(Outcome = Outcome::End);
+    // Calls `f` on the publisher's thread for each instance's Begun and Ended. Like publish_from's
+    // `done`, it must be short and must not call the publisher: it only queues. Replaces the
+    // earlier `f`; an empty one stops the calls, and once this returns the earlier `f` is not
+    // running and is not called again.
+    void on_instance(std::function<void(const InstanceEvent &)> f);
     Health health() const;
     Description description() const; // the active instance's; throws when there is none
     // The active instance's lent ring: its buffers, each as large as a source slot, back to back,
@@ -195,6 +221,7 @@ class Publisher
     friend std::string transport::handle(Publisher &, std::string_view);
     friend std::string transport::ucx_stream(const Publisher &);
     friend std::string transport::ucx_sessions(const Publisher &);
+    friend std::string transport::ucx_ended(const Publisher &);
     std::shared_ptr<transport::Engine> p_;
 };
 
@@ -269,9 +296,13 @@ class Subscription
     Subscription &operator=(const Subscription &) = delete;
     ~Subscription();
     std::optional<Batch> read(Deadline);
+    // Once the last batch has been read: End when this session received all it should and the
+    // device finished the instance after its last frame; Cancelled when it received all that was
+    // published but the device stopped early, or when it was closed first; Failed otherwise.
     std::optional<Outcome> outcome() const;
     int fd() const;
     const Description &description() const;
+    std::uint64_t instance_id() const; // the publisher instance this subscription joined
     void close(Deadline);
     Health health() const;
 

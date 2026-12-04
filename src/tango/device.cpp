@@ -8,20 +8,91 @@
 
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <deque>
+#include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace TangoUcx
 {
 namespace
 {
+// Pushes a device's Begun and Ended as Tango change events of UcxStream and UcxEnded. The
+// publisher's thread only queues them: a push takes the device's monitor, which a command may
+// hold for seconds, and that must not hold up the frames.
+class Pusher
+{
+  public:
+    explicit Pusher(Tango::DeviceImpl &device) : thread_([this, &device] { run(device); }) {}
+    ~Pusher()
+    {
+        {
+            std::lock_guard lock(m_);
+            stop_ = true;
+        }
+        cv_.notify_one();
+        thread_.join();
+    }
+    void queue(const InstanceEvent &event)
+    {
+        {
+            std::lock_guard lock(m_);
+            events_.push_back(event);
+        }
+        cv_.notify_one();
+    }
+
+  private:
+    void run(Tango::DeviceImpl &device)
+    {
+        pthread_setname_np(pthread_self(), "tango-ucx-push");
+        for(;;)
+        {
+            InstanceEvent event;
+            {
+                std::unique_lock lock(m_);
+                cv_.wait(lock, [&] { return stop_ || !events_.empty(); });
+                if(events_.empty())
+                    return; // stopping, and every event queued before it was pushed
+                event = std::move(events_.front());
+                events_.pop_front();
+            }
+            const char *name = event.kind == InstanceEvent::Kind::Begun ? "UcxStream" : "UcxEnded";
+            try
+            {
+                auto *value = new Tango::DevString(Tango::string_dup(event.document.c_str()));
+                device.push_change_event(name, value, 1, 0, true); // Tango frees the value
+            }
+            catch(const Tango::DevFailed &e)
+            {
+                std::cerr << device.get_name() << ": " << name
+                          << " change event not pushed: " << e.errors[0].desc.in() << std::endl;
+            }
+            catch(const std::exception &e)
+            {
+                std::cerr << device.get_name() << ": " << name
+                          << " change event not pushed: " << e.what() << std::endl;
+            }
+        }
+    }
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<InstanceEvent> events_;
+    bool stop_ = false;
+    std::thread thread_; // last: it starts once the rest is made
+};
 struct Registry
 {
     std::shared_mutex m;
     std::map<const Tango::DeviceImpl *, Publisher *> publishers;
+    std::map<const Tango::DeviceImpl *, std::shared_ptr<Pusher>> pushers;
 };
 Registry &registry()
 {
@@ -144,8 +215,15 @@ void install_ucx_attributes(std::vector<Tango::Attr *> &list)
 {
     using U64 = Tango::DevULong64;
     using U32 = Tango::DevULong;
-    add(list, new DocumentAttr("UcxStream", transport::ucx_stream),
-        "The UCX stream: a tango-ucx-stream JSON document");
+    // Both push change events: UcxStream as each instance begins, UcxEnded as each ends.
+    auto *stream = new DocumentAttr("UcxStream", transport::ucx_stream);
+    stream->set_change_event(true, false);
+    add(list, stream, "The UCX stream: a tango-ucx-stream JSON document");
+    auto *ended = new DocumentAttr("UcxEnded", transport::ucx_ended);
+    ended->set_change_event(true, false);
+    add(list, ended,
+        "The latest publisher instance to end, once no session is owed an End: a "
+        "tango-ucx-ended JSON document");
     add(list, new DocumentAttr("UcxSessions", transport::ucx_sessions),
         "The sessions, sampled with Health: a tango-ucx-sessions JSON document");
     add(list, new DocumentAttr("UcxTopology", transport::ucx_topology),
@@ -174,12 +252,42 @@ void install_ucx_attributes(std::vector<Tango::Attr *> &list)
 }
 void attach_publisher(Tango::DeviceImpl &device, Publisher &publisher)
 {
-    std::unique_lock l(registry().m);
-    registry().publishers[&device] = &publisher;
+    auto pusher = std::make_shared<Pusher>(device);
+    {
+        std::unique_lock l(registry().m);
+        registry().publishers[&device] = &publisher;
+        registry().pushers[&device] = pusher;
+    }
+    publisher.on_instance([pusher](const InstanceEvent &event) { pusher->queue(event); });
+    // An instance that began before the attach told nobody: its UcxStream is pushed now. A
+    // follower keys instances by ID, so a push that repeats a Begun is harmless.
+    try
+    {
+        auto stream = transport::ucx_stream(publisher);
+        auto offer = transport::parse_ucx_stream(stream);
+        pusher->queue({InstanceEvent::Kind::Begun, offer.instance_id, 0, std::move(stream)});
+    }
+    catch(const std::runtime_error &) // no instance yet
+    {
+    }
 }
+// The pusher is joined outside the registry's lock. It may wait for the device's monitor, which
+// whoever detaches may hold: then a push gives up after Tango's monitor timeout.
 void detach_publisher(Tango::DeviceImpl &device)
 {
-    std::unique_lock l(registry().m);
-    registry().publishers.erase(&device);
+    Publisher *publisher = nullptr;
+    std::shared_ptr<Pusher> pusher;
+    {
+        std::unique_lock l(registry().m);
+        if(auto it = registry().publishers.find(&device); it != registry().publishers.end())
+            publisher = it->second;
+        registry().publishers.erase(&device);
+        if(auto it = registry().pushers.find(&device); it != registry().pushers.end())
+            pusher = std::move(it->second);
+        registry().pushers.erase(&device);
+    }
+    if(publisher)
+        publisher->on_instance({}); // no event is queued after this
+    pusher.reset();
 }
 } // namespace TangoUcx

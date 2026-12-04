@@ -4,7 +4,10 @@
 
 int main()
 {
-    auto *subscribe = &TangoUcx::every; // from the Tango archive, and so cppTango is linked
-    TangoUcx::Batch batch;              // from the transport archive
+    // From the Tango archive, and so cppTango is linked. every is overloaded: this is the one
+    // that reads UcxStream itself.
+    TangoUcx::Subscription (*subscribe)(Tango::DeviceProxy &, TangoUcx::SubscriptionOptions) =
+        &TangoUcx::every;
+    TangoUcx::Batch batch; // from the transport archive
     return subscribe && batch.frames() == 0 ? 0 : 1;
 }

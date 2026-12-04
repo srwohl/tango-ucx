@@ -145,6 +145,30 @@ bool Pub::quiet() const
     }
     return true;
 }
+bool Pub::ended() const
+{
+    if(quarantined)
+        return true;
+    if(!quiet())
+        return false;
+    for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
+        if(rows[row_index].in_use() && rows[row_index].end == EndNotice::Due)
+            return false;
+    return true;
+}
+// A failed GPU source, or a frame no puller received, fails the instance whatever its device
+// stated. An instance nobody finished, which the publisher closed, was cancelled.
+wire::EndedMessage Pub::ended_message() const
+{
+    auto outcome = phase.stated().value_or(Outcome::Cancelled);
+    if(source_failed || pull.missing())
+        outcome = Outcome::Failed;
+    return {instance_id, instance_number, outcome, next_frame_index, pull.missing()};
+}
+wire::StreamMessage Pub::stream_message() const
+{
+    return {instance_id, description, limits.allow_every, limits.max_sessions, instance_number};
+}
 bool Pub::done() const
 {
     return phase.load() == Phase::Ended && std::ranges::none_of(rows, &PubRow::in_use);
@@ -349,8 +373,13 @@ void Pub::send_control(std::uint32_t row_index, OpKind kind, std::uint8_t messag
 void Pub::send_end(std::uint32_t row_index)
 {
     auto &row = rows[row_index];
-    wire::EndMessage end_message{row.session, row.ring.sent, next_frame_index, row.reason,
-                                 row.pull ? pull.missing() : 0};
+    wire::EndMessage end_message{
+        row.session,
+        row.ring.sent,
+        next_frame_index,
+        row.reason,
+        row.pull ? pull.missing() : 0,
+        std::uint8_t(ended_message().outcome.value_or(Outcome::Cancelled))};
     auto encoded = wire::encode(end_message);
     send_control(row_index, OpKind::End, wire::End, encoded);
     UCX_TRACE(EndOut, row.session, row.ring.sent);
@@ -411,9 +440,9 @@ void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int
     params.op_attr_mask |= UCP_OP_ATTR_FIELD_MEMH | UCP_OP_ATTR_FIELD_MEMORY_TYPE;
     params.memh = source_memh;
     params.memory_type = limits.gpu >= 0 ? UCS_MEMORY_TYPE_CUDA : UCS_MEMORY_TYPE_HOST;
-    complete_if_done(operation, ucp_am_send_nbx(row.ep, wire::Frame, header.data(), header_bytes,
-                                                source_at(offset), publication.payload_bytes,
-                                                &params));
+    complete_if_done(operation,
+                     ucp_am_send_nbx(row.ep, wire::Frame, header.data(), header_bytes,
+                                     source_at(offset), publication.payload_bytes, &params));
 }
 // UCX calls a completion once, and never for an operation that completed at once, which
 // complete_if_done completes instead: each completes once.
@@ -608,7 +637,8 @@ void Pub::open(ControlEntry &entry)
 #ifdef TANGO_UCX_TRACE
     {
         std::uint64_t label[2] = {};
-        std::memcpy(label, row.label.view().data(), std::min(row.label.view().size(), sizeof label));
+        std::memcpy(label, row.label.view().data(),
+                    std::min(row.label.view().size(), sizeof label));
         UCX_TRACE(Open, row.session, instance_id, row.ring.depth,
                   std::uint32_t(open_message.delivery));
         UCX_TRACE(Label, row.session, label[0], label[1]);
@@ -711,7 +741,7 @@ GpuEventState Pub::source_state(const SourceSlot &slot) const
 void Pub::fail_source(SourceSlot &slot)
 {
     source_failed = true;
-    if(phase.finish())
+    if(phase.finish(Outcome::Failed))
         UCX_TRACE(Phase, instance_id, 2);
     slot.publication.cancel = true;
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)

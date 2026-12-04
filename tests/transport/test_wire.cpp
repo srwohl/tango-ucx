@@ -171,9 +171,10 @@ TEST_CASE("malformed control documents are refused")
 
 TEST_CASE("the UcxStream document matches its golden JSON and refuses what it cannot describe")
 {
-    wire::StreamMessage m{12648430, {Element::U16, {2048, 1024}, 16, "[('t','<f8')]"}, true, 8};
+    wire::StreamMessage m{12648430, {Element::U16, {2048, 1024}, 16, "[('t','<f8')]"}, true, 8, 3};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,"element":"u16",)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,)"
+                 R"("instance_number":3,"element":"u16",)"
                  R"("shape":[2048,1024],"field_bytes":16,"field_dtype":"[('t','<f8')]",)"
                  R"("allow_every":true,"max_sessions":8})");
     auto offer = transport::parse_ucx_stream(doc);
@@ -188,6 +189,14 @@ TEST_CASE("the UcxStream document matches its golden JSON and refuses what it ca
         wire::StreamMessage back;
         return wire::parse(d, back);
     };
+    wire::StreamMessage back;
+    REQUIRE(wire::parse(doc, back) == wire::Ok);
+    CHECK(back.instance_number == 3);
+    // A publisher that does not count its instances leaves the number out: 0, not refused.
+    REQUIRE(wire::parse(without(doc, "instance_number"), back) == wire::Ok);
+    CHECK(back.instance_number == 0);
+    CHECK(status(replace(doc, R"("instance_number":3)", R"("instance_number":"3")")) ==
+          wire::Malformed);
     CHECK(status(replace(doc, "0.1", "0.2")) == wire::Version);
     CHECK_THROWS(transport::parse_ucx_stream(replace(doc, "0.1", "1.0")));
     for(auto key :
@@ -205,6 +214,41 @@ TEST_CASE("the UcxStream document matches its golden JSON and refuses what it ca
             {R"("max_sessions":8)", R"("max_sessions":65)"},
             {"tango-ucx-stream", "tango-ucx-open"}})
         CHECK(status(replace(doc, from, to)) == wire::Malformed);
+}
+
+TEST_CASE(
+    "the UcxEnded document matches its golden JSON, and only an ended instance has an outcome")
+{
+    wire::EndedMessage m{12648430, 3, Outcome::Cancelled, 15, 2};
+    auto doc = wire::format(m);
+    CHECK(doc == R"({"interface":"tango-ucx-ended/0.1","instance_id":12648430,)"
+                 R"("instance_number":3,"outcome":"cancelled","frames":15,"missing":2})");
+    wire::EndedMessage back;
+    REQUIRE(wire::parse(doc, back) == wire::Ok);
+    CHECK((back.instance_id == 12648430 && back.instance_number == 3));
+    CHECK((back.outcome == Outcome::Cancelled && back.frames == 15 && back.missing == 2));
+    for(auto outcome : {Outcome::End, Outcome::Failed, Outcome::Cancelled})
+    {
+        m.outcome = outcome;
+        REQUIRE(wire::parse(wire::format(m), back) == wire::Ok);
+        CHECK(back.outcome == outcome);
+    }
+    // Before any instance has ended.
+    auto none = wire::format(wire::EndedMessage{});
+    CHECK(none == R"({"interface":"tango-ucx-ended/0.1","instance_id":0,"instance_number":0,)"
+                  R"("frames":0,"missing":0})");
+    REQUIRE(wire::parse(none, back) == wire::Ok);
+    CHECK_FALSE(back.outcome);
+    CHECK(wire::parse(replace(none, R"("frames")", R"("outcome":"end","frames")"), back) ==
+          wire::Malformed);
+    for(auto key : {"instance_id", "instance_number", "outcome", "frames", "missing"})
+        CHECK(wire::parse(without(doc, key), back) == wire::Malformed);
+    for(auto [from, to] : std::initializer_list<std::pair<const char *, const char *>>{
+            {"cancelled", "stopped"},
+            {R"("outcome":"cancelled")", R"("outcome":3)"},
+            {"tango-ucx-ended", "tango-ucx-stream"}})
+        CHECK(wire::parse(replace(doc, from, to), back) == wire::Malformed);
+    CHECK(wire::parse(replace(doc, "0.1", "0.2"), back) == wire::Version);
 }
 
 TEST_CASE("UcxStream carries an application text unchanged and refuses one it would change")
@@ -237,7 +281,8 @@ TEST_CASE("an opaque stream's UcxStream has a maximum and no shape, and its Open
 {
     wire::StreamMessage m{12648430, {Element::Bytes, {}, 8, "<u8", 9ull << 20}, true, 8};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,"element":"bytes",)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,)"
+                 R"("instance_number":0,"element":"bytes",)"
                  R"("max_payload_bytes":9437184,"field_bytes":8,"field_dtype":"<u8",)"
                  R"("allow_every":true,"max_sessions":8})");
     auto offer = transport::parse_ucx_stream(doc);
@@ -335,6 +380,14 @@ TEST_CASE("data-plane structs match their golden bytes")
     wire::EndMessage later; // a reason from a later build is kept, not refused
     REQUIRE(wire::decode(u64s({1, 2, 3, 200, 0}), later));
     CHECK(int(later.reason) == 200);
+    auto stated = u64s({1, 2, 3, 0, 0});
+    stated[24] = std::byte{wire::FinishedReason};
+    stated[25] = std::byte(Outcome::Cancelled); // the instance's outcome, after the reason
+    CHECK(bytes(wire::encode(wire::EndMessage{1, 2, 3, wire::FinishedReason, 0,
+                                              std::uint8_t(Outcome::Cancelled)})) == stated);
+    wire::EndMessage cancelled;
+    REQUIRE(wire::decode(stated, cancelled));
+    CHECK(cancelled.outcome == std::uint8_t(Outcome::Cancelled));
     CHECK(wire::Unspecified == 0);
     wire::FrameMessage f{1, 2, 3, 4, 5};
     f.record_bytes = 8;
@@ -390,7 +443,7 @@ TEST_CASE("data-plane structs refuse a shorter message, ignore what follows a lo
               if(!wire::decode(b, m))
                   return std::nullopt;
               auto out = bytes(wire::encode(m));
-              std::copy_n(b.begin() + 25, 7, out.begin() + 25); // reserved: ignored when read
+              std::copy_n(b.begin() + 26, 6, out.begin() + 26); // reserved: ignored when read
               return out;
           });
     sweep(u64s({1, 2, 3, 4, 5, 0x2121212121212121}),
