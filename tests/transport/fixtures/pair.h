@@ -3,10 +3,6 @@
 #pragma once
 
 #include <tango-ucx/ucx.h>
-#include <transport.h>
-#include <wire.h>
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -20,7 +16,7 @@ inline auto deadline(std::chrono::seconds n = std::chrono::seconds(5))
 {
     return std::chrono::steady_clock::now() + n;
 }
-// Health and UcxSessions are sampled every 256 loop turns: poll until `done` or the deadline.
+// Health is sampled every 256 loop turns: poll until `done` or the deadline.
 template <class Done> bool eventually(Done done, std::chrono::seconds s = std::chrono::seconds(10))
 {
     for(auto until = deadline(s); !done();
@@ -28,17 +24,6 @@ template <class Done> bool eventually(Done done, std::chrono::seconds s = std::c
         if(std::chrono::steady_clock::now() > until)
             return done();
     return true;
-}
-// The sessions the UcxSessions document lists.
-inline nlohmann::json sessions(const Publisher &publisher)
-{
-    return nlohmann::json::parse(transport::ucx_sessions(publisher)).at("sessions");
-}
-// A numeric field of the first session, such as "room"; ~0 when there is no session.
-inline std::uint64_t first_row(const Publisher &publisher, const char *key)
-{
-    auto s = sessions(publisher);
-    return s.empty() ? ~0ull : s[0].at(key).get<std::uint64_t>();
 }
 inline Description small_description()
 {
@@ -59,39 +44,6 @@ inline SubscriptionOptions small_options()
     o.batch = 1;
     o.max_wait = std::chrono::microseconds(100);
     return o;
-}
-// What a subscriber learns from the UcxStream attribute.
-inline transport::Offer offer_of(const Publisher &publisher)
-{
-    return transport::parse_ucx_stream(transport::ucx_stream(publisher));
-}
-// The slots granted and not yet routed, once the publisher has granted any.
-inline std::uint32_t granted(const Publisher &publisher)
-{
-    auto h = publisher.health();
-    for(auto until = deadline(); h.slots_held == 0 && std::chrono::steady_clock::now() < until;
-        h = publisher.health())
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    return h.slots_held;
-}
-inline transport::Closer closer_for(Publisher &publisher)
-{
-    return [&publisher](std::string_view doc, Deadline)
-    {
-        wire::Reply reply;
-        return wire::parse(transport::handle(publisher, doc), reply) && reply.status == wire::Ok;
-    };
-}
-inline Subscription subscribe(Publisher &publisher, bool every,
-                              SubscriptionOptions options = small_options(),
-                              transport::Closer closer = {})
-{
-    auto pending = transport::prepare(offer_of(publisher), every, std::move(options));
-    auto open = pending.open_message();
-    auto reply = transport::handle(publisher, open);
-    if(!closer)
-        closer = closer_for(publisher);
-    return std::move(pending).start(reply, deadline(), std::move(closer));
 }
 // The test device starts when it first publishes: subscribe every before that.
 inline void publish_one(Publisher &publisher, std::byte value = std::byte{0x5a},
@@ -139,9 +91,10 @@ inline bool is_opaque_frame(const Batch &batch, std::size_t i, std::size_t bytes
                             std::uint64_t seed)
 {
     auto frame = batch.payload(i);
-    auto *record = static_cast<const std::byte *>(batch.records()) + i * 24;
-    bool same = frame.size() == bytes && wire::get64(record + 8) == seed &&
-                wire::get64(record + 16) == seed;
+    std::uint64_t record[3]; // index, timestamp, the field
+    std::memcpy(record, static_cast<const std::byte *>(batch.records()) + i * sizeof(record),
+                sizeof(record));
+    bool same = frame.size() == bytes && record[1] == seed && record[2] == seed;
     for(std::size_t b = 0; same && b < bytes; ++b)
         same = frame[b] == opaque_byte(seed, b);
     return same;

@@ -14,14 +14,16 @@
 // late waits upstream meanwhile, in ZeroMQ, TCP and the detector's buffer: that is back-pressure.
 // Three writers pull ranges of 16 frames into 256 MiB rings and hold each batch as long as
 // writing it would take; the first stalls for stall_ms at 2 s.
-#include "fixtures/pair.h"
+#include <tango-ucx/testing.h>
 
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace TangoUcx;
@@ -85,12 +87,9 @@ Result play(const Config &config, bool sized)
         SubscriptionOptions o;
         o.budget = 256ull << 20;
         o.max_wait = 1ms;
-        auto pending = transport::prepare(test::offer_of(publisher), false, o, k_range);
-        auto reply = transport::handle(publisher, pending.open_message());
-        writers.push_back(
-            std::move(pending).start(reply, test::deadline(), test::closer_for(publisher)));
+        writers.push_back(testing::subscribe(publisher, testing::Delivery::Pull, o, k_range));
     }
-    if(!publisher.ucx_start(k_writers, test::deadline()))
+    if(!publisher.ucx_start(k_writers, steady_clock::now() + 5s))
         throw std::runtime_error("the writers did not join");
 
     std::vector<std::byte> source(k_max); // what a ZeroMQ message would hold
@@ -183,8 +182,8 @@ Result play(const Config &config, bool sized)
                 auto arrived = std::min<std::uint64_t>(
                     result.offered, std::uint64_t(std::max(0.0, since(t0)) * config.rate) + 1);
                 auto upstream = arrived_bytes[arrived];
-                result.most_upstream = std::max(
-                    result.most_upstream, upstream - std::min(upstream, taken_bytes.load()));
+                result.most_upstream = std::max(result.most_upstream,
+                                                upstream - std::min(upstream, taken_bytes.load()));
                 std::this_thread::sleep_for(1ms);
             }
         });

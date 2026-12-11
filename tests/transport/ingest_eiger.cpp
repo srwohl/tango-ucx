@@ -21,9 +21,9 @@
 // session checks order, one latest session counts skips, and all check each frame against what
 // the puller took of the ZeroMQ message: with verify=full a hash of it all; with verify=sample its
 // first and last 4 KiB, and all of every 64th image_id; with verify=off only its length.
-#include "fixtures/pair.h"
 #include "fixtures/stream_v2.h"
 
+#include <tango-ucx/testing.h>
 #include <zmq.hpp>
 
 #include <algorithm>
@@ -39,6 +39,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace TangoUcx;
@@ -194,7 +195,7 @@ class Ingest
             writers.push_back(open(publisher, true, c_.ring_mib, std::uint32_t(c_.range)));
         auto every = open(publisher, true, c_.ring_mib, 0);
         auto latest = open(publisher, false, c_.latest_mib, 0);
-        if(!publisher.ucx_start(std::uint32_t(c_.writers + 1), test::deadline()))
+        if(!publisher.ucx_start(std::uint32_t(c_.writers + 1), steady_clock::now() + 5s))
             throw std::runtime_error("the writers did not join");
 
         std::vector<std::jthread> reading;
@@ -235,9 +236,10 @@ class Ingest
         SubscriptionOptions o;
         o.budget = ring_mib << 20;
         o.max_wait = 1ms;
-        auto pending = transport::prepare(test::offer_of(publisher), every, o, range);
-        auto reply = transport::handle(publisher, pending.open_message());
-        return std::move(pending).start(reply, test::deadline(), test::closer_for(publisher));
+        auto delivery = range   ? testing::Delivery::Pull
+                        : every ? testing::Delivery::Every
+                                : testing::Delivery::Latest;
+        return testing::subscribe(publisher, delivery, o, range);
     }
 
     void alarm(std::string what)

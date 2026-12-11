@@ -14,12 +14,6 @@
 
 namespace TangoUcx::test
 {
-struct ForkOffer
-{
-    std::uint64_t instance_id;
-    std::uint32_t sessions;
-    std::uint8_t every;
-};
 inline bool write_all(int fd, const void *data, std::size_t n)
 {
     auto *p = static_cast<const std::byte *>(data);
