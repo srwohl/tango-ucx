@@ -32,12 +32,6 @@ endif()
 # Not a test: an EIGER2 16M stream played through one publisher, run by hand.
 add_executable(playout_eiger transport/playout_eiger.cpp)
 target_link_libraries(playout_eiger PRIVATE tango-ucx-transport nlohmann_json::nlohmann_json)
-# Not a test either: a Stream V2 series from an EIGER2 or the simulator, run by hand.
-find_package(cppzmq CONFIG REQUIRED)
-add_executable(ingest_eiger transport/ingest_eiger.cpp)
-target_link_libraries(ingest_eiger PRIVATE tango-ucx-transport nlohmann_json::nlohmann_json cppzmq)
-add_executable(eiger_sender transport/eiger_sender.cpp)
-target_link_libraries(eiger_sender PRIVATE cppzmq)
 
 add_executable(fixture_device tango/fixture_device.cpp)
 target_link_libraries(fixture_device PRIVATE tango-ucx)

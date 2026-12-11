@@ -24,7 +24,6 @@ pytest = ">=8"
 numpy = "*"
 dlpack = "*"
 nlohmann_json = ">=3.12"
-bitshuffle = ">=0.5.2,<0.6"
 
 # The conda package that other workspaces depend on by path, such as tango-ucx = { path = "tango-ucx" }.
 [package]
