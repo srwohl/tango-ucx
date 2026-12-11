@@ -24,16 +24,26 @@ namespace
 // The file is opened at the first event, so the directory is set before any.
 const std::string &trace_file()
 {
-    static const std::string file = []
+    struct Folder
     {
-        char dir[] = "/tmp/tango-ucx-trace-XXXXXX";
-        if(!::mkdtemp(dir))
-            throw std::runtime_error("mkdtemp failed");
-        ::setenv("TANGO_UCX_TRACE_DIR", dir, 1);
-        transport::trace::emit(Event::Phase, 0, 0);
-        return transport::trace::path();
-    }();
-    return file;
+        char dir[28] = "/tmp/tango-ucx-trace-XXXXXX";
+        std::string file;
+        Folder()
+        {
+            if(!::mkdtemp(dir))
+                throw std::runtime_error("mkdtemp failed");
+            ::setenv("TANGO_UCX_TRACE_DIR", dir, 1);
+            transport::trace::emit(Event::Phase, 0, 0);
+            file = transport::trace::path();
+        }
+        ~Folder()
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(dir, ignored);
+        }
+    };
+    static const Folder folder;
+    return folder.file;
 }
 
 std::optional<std::size_t> find(const std::vector<Entry> &entries, std::size_t before, auto match)
