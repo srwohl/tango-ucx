@@ -80,7 +80,8 @@ TEST_CASE("every and latest subscriptions observe the same published frame")
     REQUIRE(lb->frames() == 1);
     CHECK(eb->index(0) == lb->index(0));
     CHECK(eb->index(0) == 0);
-    CHECK(eb->payload(0).size() == 128);
+    CHECK((eb->payload(0).size() == 128 &&
+           eb->payload(0).data() == eb->payload())); // each frame's bytes too
     CHECK(static_cast<const std::byte *>(eb->payload())[0] == std::byte{0x3c});
     CHECK(static_cast<const std::byte *>(lb->payload())[0] == std::byte{0x3c});
     every.close(test::deadline());

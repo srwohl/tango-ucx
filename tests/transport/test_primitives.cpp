@@ -9,6 +9,7 @@
 #include <tables.h>
 
 #include <atomic>
+#include <deque>
 #include <random>
 #include <thread>
 
@@ -169,4 +170,53 @@ TEST_CASE("ControlTable frees the entries of callers that gave up")
             [&] { answered += table.call(close_request(1), in(5s)).status == wire::Ok; });
     fresh.clear();
     CHECK(answered == int(table.entries.size()));
+}
+
+TEST_CASE("grants within a packed ring's room always fit, whatever the lengths and the releases")
+{
+    std::mt19937_64 random(7);
+    for(auto [ring, max] : {std::pair{100ull, 30ull}, {64, 32}, {59, 29}, {1000, 7}, {4096, 1365}})
+    {
+        struct Live
+        {
+            std::uint64_t at, bytes;
+        };
+        std::deque<Live> live; // sent and not credited, oldest first
+        std::uint64_t sent = 0, credited = 0, grants = 0, wraps = 0, frames = 0;
+        for(int step = 0; step < 50'000; ++step)
+            switch(random() % 3)
+            {
+                case 0: // the publisher grants a slot while there is room
+                    grants += transport::ring_room(sent - credited, grants, max, ring);
+                    break;
+                case 1: // the device publishes a granted slot, with any length
+                {
+                    if(!grants)
+                        break;
+                    auto bytes = random() % 4 ? 1 + random() % max : max;
+                    auto at = place(sent, bytes, ring);
+                    REQUIRE(at % ring + bytes <= ring);     // it does not straddle the end
+                    REQUIRE(at + bytes - credited <= ring); // what the subscriber checks
+                    for(const auto &l : live)               // and it is on no frame still held
+                        REQUIRE((at % ring + bytes <= l.at % ring ||
+                                 l.at % ring + l.bytes <= at % ring));
+                    wraps += at != sent;
+                    live.push_back({at, bytes});
+                    sent = at + bytes;
+                    --grants;
+                    ++frames;
+                    break;
+                }
+                default: // the subscriber credits its oldest frame
+                    if(!live.empty())
+                    {
+                        credited = live.front().at + live.front().bytes;
+                        live.pop_front();
+                    }
+            }
+        INFO("ring " << ring << ", max " << max << ": " << frames << " frames, " << wraps
+                     << " wraps");
+        CHECK((frames > 5'000 && wraps > 50));
+        CHECK(transport::ring_room(0, 0, max, ring)); // an empty ring always grants
+    }
 }
