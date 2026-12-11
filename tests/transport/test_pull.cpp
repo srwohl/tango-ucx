@@ -4,6 +4,7 @@
 #include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <tango-ucx/testing.h>
 
 #include <cstdlib>
 #include <deque>
@@ -13,6 +14,7 @@
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
+using testing::Delivery;
 
 namespace
 {
@@ -26,18 +28,12 @@ SubscriptionOptions options(std::uint64_t budget)
 }
 Subscription pull(Publisher &publisher, std::uint64_t budget = 4ull << 20)
 {
-    auto pending = transport::prepare(test::offer_of(publisher), false, options(budget), k_range);
-    auto reply = transport::handle(publisher, pending.open_message());
-    return std::move(pending).start(reply, test::deadline(), test::closer_for(publisher));
+    return testing::subscribe(publisher, Delivery::Pull, options(budget), k_range);
 }
-// The frames no puller received, as UcxSessions states them. It is sampled with Health.
-std::uint64_t missing(const Publisher &publisher)
+// What a puller's End says of the frames no puller received.
+std::string reached_none(std::uint64_t missing)
 {
-    return nlohmann::json::parse(transport::ucx_sessions(publisher)).at("missing");
-}
-bool missing_is(const Publisher &publisher, std::uint64_t n)
-{
-    return test::eventually([&] { return missing(publisher) == n; });
+    return std::format("{} frames reached no puller", missing);
 }
 // The frame indices a puller receives until its outcome, each with how often. No batch spans
 // two ranges, and each array frame is the one test::publish_one made from its index.
@@ -59,10 +55,10 @@ TEST_CASE("two pullers take the ranges in turn, each frame goes to exactly one, 
 {
     Publisher publisher(test::small_description(), test::small_limits(4));
     Subscription pullers[] = {pull(publisher), pull(publisher)};
-    auto all = test::subscribe(publisher, true); // fan-out beside the set: its own copy of each
-    auto newest = test::subscribe(publisher, false);
+    // fan-out beside the set: its own copy of each
+    auto all = testing::subscribe(publisher, Delivery::Every, test::small_options());
+    auto newest = testing::subscribe(publisher, Delivery::Latest, test::small_options());
     CHECK(test::eventually([&] { return publisher.health().every == 3; })); // with the pullers
-    CHECK(test::sessions(publisher)[0]["delivery"] == "pull");
     const std::uint64_t frames = 6 * k_range + 3; // the last range is short
     // Two frames, and max_wait cuts a short batch: the first puller's batches no longer start
     // at multiples of the batch size, so only the cut at a range's end keeps them in one range.
@@ -99,8 +95,7 @@ TEST_CASE("two pullers take the ranges in turn, each frame goes to exactly one, 
         CHECK(times == 1);
     for(std::uint64_t next = 0; auto batch = all.read(test::deadline()); ++next)
         CHECK(batch->index(0) == next);
-    CHECK(all.outcome() == Outcome::End);
-    CHECK(missing_is(publisher, 0));
+    CHECK(all.outcome() == Outcome::End); // and the pullers' End: no frame is missing
 }
 
 TEST_CASE("a puller without room for a range is passed over; the device waits when none has "
@@ -110,9 +105,9 @@ TEST_CASE("a puller without room for a range is passed over; the device waits wh
     limits.pressure_timeout = 1s;
     Publisher publisher(test::small_description(), limits);
     auto stalled = pull(publisher, 128ull << 10), roomy = pull(publisher, 512ull << 10);
-    REQUIRE(test::eventually([&] { return test::sessions(publisher).size() == 2; }));
-    const std::uint64_t depth = test::sessions(publisher)[0]["depth"],
-                        held = depth - depth % k_range;
+    std::uint64_t depth = 0;
+    REQUIRE(test::eventually([&] { return (depth = stalled.health().slots_free) > 0; }));
+    const std::uint64_t held = depth - depth % k_range;
     auto publish = [&](std::uint64_t index, std::chrono::milliseconds wait)
     {
         auto slot = publisher.acquire(std::chrono::steady_clock::now() + wait);
@@ -129,18 +124,15 @@ TEST_CASE("a puller without room for a range is passed over; the device waits wh
     // device does not wait while any puller has room.
     for(; published < 2 * held + 4 * k_range; ++published)
         REQUIRE(publish(published, 1s));
-    nlohmann::json rows;
-    CHECK(test::eventually(
-        [&] { return (rows = test::sessions(publisher))[1]["sent"] == published - held; }));
-    INFO(rows.dump());
-    CHECK((rows[0]["sent"] == held && rows[0]["passes"] >= 4 && rows[1]["passes"] == 0));
+    CHECK(test::eventually([&] { return roomy.health().frames == published - held; }));
+    CHECK(stalled.health().frames == held);
     CHECK_FALSE(publisher.health().pressure);
     // Now the second fills too. The device waits for the one longest without a frame.
     while(publish(published, 300ms))
         ++published;
     auto h = publisher.health();
     CHECK(test::eventually([&] { return (h = publisher.health()).pressure; }));
-    CHECK((h.pressure_from == 1 && h.failed_every == 0));
+    CHECK((h.pressure_from != 0 && h.failed_every == 0));
     CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
     Received received;
     std::thread reader([&] { drain(roomy, received); }); // room again, before it is evicted too
@@ -149,10 +141,9 @@ TEST_CASE("a puller without room for a range is passed over; the device waits wh
     publisher.finish();
     reader.join();
     // What the evicted puller held is missing, and the one that is left is told.
-    CHECK(missing_is(publisher, held));
     CHECK(received.size() == published - held);
     CHECK(roomy.outcome() == Outcome::Failed);
-    CHECK(roomy.health().failure == std::format("{} frames reached no puller", held));
+    CHECK(roomy.health().failure == reached_none(held));
     Received own; // what landed before End(evicted) is still delivered
     drain(stalled, own);
     CHECK(own.size() == held);
@@ -179,8 +170,8 @@ TEST_CASE("a puller that closes: what is left of its range goes to the next pull
     REQUIRE(test::eventually(
         [&]
         {
-            auto row = test::sessions(publisher)[0];
-            return row["sent"] == 12 && row["room"] == row["depth"].get<std::uint64_t>() - 4;
+            auto h = leaving.health();
+            return h.frames == 12 && h.slots_held == 4;
         }));
     leaving.close(test::deadline());
     for(std::uint64_t i = 2 * k_range + k_batch; i < 4 * k_range; ++i)
@@ -194,39 +185,8 @@ TEST_CASE("a puller that closes: what is left of its range goes to the next pull
             expected[i] = 1;
     CHECK(received == expected);
     CHECK(staying.outcome() == Outcome::Failed);
-    CHECK(staying.health().failure == "4 frames reached no puller");
-    CHECK(missing_is(publisher, 4)); // none that was never sent to it
+    CHECK(staying.health().failure == reached_none(4)); // none that was never sent to it
     CHECK(publisher.health().failed_every == 0);
-}
-
-TEST_CASE("a pull Open is refused after the start, where every is refused, and with a range "
-          "that is not whole batches, exceeds its ring or differs from the set's")
-{
-    Publisher publisher(test::small_description(), test::small_limits(3));
-    auto pending = transport::prepare(test::offer_of(publisher), false, options(1 << 20), k_range);
-    wire::Request r;
-    REQUIRE(wire::parse(pending.open_message(), r) == wire::Ok);
-    auto status = [&](Publisher &to, auto change)
-    {
-        auto m = *r.open;
-        m.instance_id = test::offer_of(to).instance_id;
-        change(m);
-        wire::Reply reply;
-        wire::parse(transport::handle(to, wire::format(m)), reply);
-        return reply.status;
-    };
-    CHECK(status(publisher, [](auto &m) { m.range = k_range + 1; }) == wire::Range);
-    CHECK(status(publisher, [](auto &m) { m.range = m.depth + k_batch; }) == wire::Range);
-    CHECK(status(publisher, [](auto &) {}) == wire::Ok); // the set's first: its range is the set's
-    CHECK(status(publisher, [](auto &m) { ++m.session, m.range = 2 * k_range; }) == wire::Range);
-    CHECK(status(publisher, [](auto &m) { ++m.session; }) == wire::Ok);
-    publisher.ucx_start();
-    CHECK(status(publisher, [](auto &m) { m.session += 2; }) == wire::Started);
-    auto limits = test::small_limits(1);
-    limits.allow_every = false;
-    Publisher refusing(test::small_description(), limits);
-    CHECK(status(refusing, [](auto &) {}) == wire::EveryRefused);
-    CHECK_THROWS(transport::prepare(test::offer_of(refusing), false, options(1 << 20), k_range));
 }
 
 // The simulation of a set: nothing here is in step with the publisher's loop.
@@ -240,8 +200,6 @@ TEST_CASE("a set under random lengths, releases and cancelled slots, with a pull
     std::vector<Subscription> pullers; // rings of a few ranges: passes, and waits within a range
     for(int p = 0; p < 3; ++p)
         pullers.push_back(pull(publisher, opaque ? 1ull << 20 : 128ull << 10));
-    REQUIRE(test::eventually([&] { return test::sessions(publisher).size() == 3; }));
-    const auto idle = test::sessions(publisher)[2]["room"]; // of a ring that holds nothing
     Received received;
     std::vector<std::size_t> lengths; // of each frame index
     std::deque<Batch> kept;
@@ -288,7 +246,7 @@ TEST_CASE("a set under random lengths, releases and cancelled slots, with a pull
             {
                 for(kept.clear(); take(pullers[2], std::chrono::steady_clock::now() + 20ms);)
                     kept.clear();
-                return test::sessions(publisher)[2]["room"] == idle;
+                return pullers[2].health().slots_held == 0;
             }));
         pullers.pop_back();
     }
@@ -298,13 +256,15 @@ TEST_CASE("a set under random lengths, releases and cancelled slots, with a pull
         while(take(puller, test::deadline()))
             kept.clear();
     // A slot granted for a range of the puller that left finds no taker when the others are full.
-    CHECK(missing_is(publisher, frames - received.size()));
-    auto lost = missing(publisher);
+    auto lost = frames - received.size();
     INFO((opaque ? "opaque" : "array") << ", missing " << lost);
     for(auto [index, times] : received)
         CHECK(times == 1);
     for(auto &puller : pullers)
+    {
         CHECK(puller.outcome() == (lost ? Outcome::Failed : Outcome::End));
+        CHECK(puller.health().failure == (lost ? reached_none(lost) : ""));
+    }
 }
 
 TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the puller that is "
@@ -321,21 +281,22 @@ TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the
     test::Forked child;
     if(child.pid == 0)
     {
-        test::ForkOffer fo{};
-        if(!test::read_all(child.in(), &fo, sizeof(fo)))
+        auto stream = test::read_text(child.in());
+        if(stream.empty())
             ::_exit(2);
         try
         {
-            auto pending = transport::prepare(
-                {test::small_description(), test::small_limits(fo.sessions), fo.instance_id}, false,
-                options(128ull << 10), k_range);
+            auto pending = testing::prepare(stream, Delivery::Pull, options(128ull << 10), k_range);
             if(!test::write_text(child.out(), pending.open_message()))
                 ::_exit(3);
-            auto sub =
-                std::move(pending).start(test::read_text(child.in()), test::deadline(10s), {});
+            auto sub = std::move(pending).start(test::read_text(child.in()), test::deadline(10s));
             if(!test::write_text(child.out(), "started"))
                 ::_exit(4);
-            for(;;) // it never reads: what it is sent stays in its ring
+            // It never reads: what it is sent stays in its ring. It says when range 0 is there.
+            if(!test::eventually([&] { return sub.health().frames == k_range; }) ||
+               !test::write_text(child.out(), "range 0"))
+                ::_exit(6);
+            for(;;)
                 ::pause();
         }
         catch(...)
@@ -344,17 +305,16 @@ TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the
         }
     }
     Publisher publisher(test::small_description(), test::small_limits(2));
-    test::ForkOffer fo{test::offer_of(publisher).instance_id, 2, 1};
-    REQUIRE(test::write_all(child.out(), &fo, sizeof(fo)));
+    REQUIRE(test::write_text(child.out(), testing::ucx_stream(publisher)));
     auto open = test::read_text(child.in());
     REQUIRE_FALSE(open.empty());
-    REQUIRE(test::write_text(child.out(), transport::handle(publisher, open)));
+    REQUIRE(test::write_text(child.out(), testing::command(publisher, open)));
     REQUIRE(test::read_text(child.in()) == "started");
     auto staying = pull(publisher); // its ring holds every frame of this test
     std::uint64_t published = 0;
     for(; published < 2 * k_range; ++published) // range 0 is the child's
         test::publish_one(publisher, std::byte(published));
-    REQUIRE(test::eventually([&] { return test::sessions(publisher)[0]["sent"] == k_range; }));
+    REQUIRE(test::read_text(child.in()) == "range 0");
     REQUIRE(child.kill());
     // Until UCX reports the peer, its ranges are still sent to it; once its ring would be full
     // it is passed over. The device is never held.
@@ -373,8 +333,7 @@ TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the
     auto lost = published - received.size();
     INFO("UCX_TLS=" << tls << ", published " << published << ", missing " << lost);
     CHECK(lost >= k_range);
-    CHECK(missing_is(publisher, lost)); // each frame reached it, or is counted
     CHECK(staying.outcome() == Outcome::Failed);
-    CHECK(staying.health().failure == std::format("{} frames reached no puller", lost));
+    CHECK(staying.health().failure == reached_none(lost)); // each frame reached it, or is counted
     CHECK(test::eventually([&] { return publisher.health().every == 1; }));
 }

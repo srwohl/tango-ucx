@@ -142,6 +142,44 @@ TEST_CASE("a refused UCX command gets a status, not an exception")
     CHECK(changed(session(2)) == "finished");
 }
 
+TEST_CASE("a pull Open is refused after the start, where every is refused, and with a range that "
+          "is not whole batches, exceeds its ring or differs from the set's")
+{
+    constexpr std::uint32_t batch = 4, range = 8;
+    auto options = test::small_options();
+    options.batch = batch;
+    Publisher publisher(test::small_description(), test::small_limits(3));
+    auto pending = testing::prepare(testing::ucx_stream(publisher), Delivery::Pull, options, range);
+    auto open = nlohmann::json::parse(pending.open_message());
+    auto changed = [&](Publisher &to, auto change)
+    {
+        auto m = open;
+        m["instance_id"] = nlohmann::json::parse(testing::ucx_stream(to)).at("instance_id");
+        change(m);
+        return status(to, m);
+    };
+    auto session = [](auto &m, std::uint64_t offset)
+    { m["session"] = m["session"].template get<std::uint64_t>() + offset; };
+    CHECK(changed(publisher, [&](auto &m) { m["range"] = range + 1; }) == "range");
+    CHECK(changed(publisher, [&](auto &m)
+                  { m["range"] = m["depth"].template get<std::uint32_t>() + batch; }) == "range");
+    CHECK(changed(publisher, [](auto &) {}) == "ok"); // the set's first: its range is the set's
+    CHECK(changed(publisher,
+                  [&](auto &m)
+                  {
+                      session(m, 1);
+                      m["range"] = 2 * range;
+                  }) == "range");
+    CHECK(changed(publisher, [&](auto &m) { session(m, 1); }) == "ok");
+    publisher.ucx_start();
+    CHECK(changed(publisher, [&](auto &m) { session(m, 2); }) == "started");
+    auto limits = test::small_limits(1);
+    limits.allow_every = false;
+    Publisher refusing(test::small_description(), limits);
+    CHECK(changed(refusing, [](auto &) {}) == "every-refused");
+    CHECK_THROWS(testing::prepare(testing::ucx_stream(refusing), Delivery::Pull, options, range));
+}
+
 TEST_CASE("no slot is granted before ucx_start, and no every Open is accepted after it")
 {
     Publisher publisher(test::small_description(), test::small_limits(3));
