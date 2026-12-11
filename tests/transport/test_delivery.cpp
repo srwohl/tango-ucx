@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
+#include <tango-ucx/testing.h>
 
 #include <algorithm>
 #include <deque>
@@ -52,17 +53,16 @@ struct Reader
             });
     }
 };
-Subscription open(Publisher &publisher, bool every, std::uint32_t range, bool large)
+Subscription open(Publisher &publisher, testing::Delivery delivery, bool large)
 {
     auto options = test::small_options();
     // A ring of a few dozen rows of small frames, which the longer runs wrap, or of 1 MiB frames
     // sent by rendezvous, whose End must wait for every send to complete.
     options.budget = large ? 24ull << 20 : 128ull << 10;
-    if(range)
+    bool pull = delivery == testing::Delivery::Pull;
+    if(pull)
         options.batch = k_batch;
-    auto pending = transport::prepare(test::offer_of(publisher), every, options, range);
-    auto reply = transport::handle(publisher, pending.open_message());
-    return std::move(pending).start(reply, test::deadline(), test::closer_for(publisher));
+    return testing::subscribe(publisher, delivery, options, pull ? k_range : 0);
 }
 } // namespace
 
@@ -90,11 +90,11 @@ TEST_CASE("every, latest and pull keep their promises when they share an instanc
     Publisher publisher(description, limits);
     std::deque<Reader> every, latest, pull; // deque: a started reader never moves
     for(int i = 0; i < everies; ++i)
-        every.emplace_back(open(publisher, true, 0, large)).start(false);
+        every.emplace_back(open(publisher, testing::Delivery::Every, large)).start(false);
     for(int i = 0; i < latests; ++i)
-        latest.emplace_back(open(publisher, false, 0, large)).start(false);
+        latest.emplace_back(open(publisher, testing::Delivery::Latest, large)).start(false);
     for(int i = 0; i < pullers; ++i)
-        pull.emplace_back(open(publisher, false, k_range, large)).start(true);
+        pull.emplace_back(open(publisher, testing::Delivery::Pull, large)).start(true);
 
     // Cancelled slots fall at random among the published frames, and use no frame index.
     std::vector<char> plan(std::size_t(frames + cancels), 0);
