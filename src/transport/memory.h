@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 
+#include <tango-ucx/testing.h>
 #include <tango-ucx/ucx.h>
 #include <ucp/api/ucp.h>
 
@@ -11,6 +12,8 @@
 
 namespace TangoUcx::transport
 {
+using testing::GpuEvent;
+using testing::GpuRuntime;
 struct Offer;
 struct Sizes
 {
@@ -86,8 +89,6 @@ class Region
     std::shared_ptr<void> owner_;
 };
 std::uint64_t pinned_bytes() noexcept;
-struct GpuRuntime;
-struct GpuEvent;
 GpuRuntime *gpu_runtime() noexcept; // the registered one; null when none is linked
 // The owner retains allocation and events together. Its last release checks outstanding work,
 // including after the subscription or publisher has closed; failed work is quarantined.

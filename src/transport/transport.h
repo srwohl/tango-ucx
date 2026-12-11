@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 
+#include <tango-ucx/testing.h>
 #include <tango-ucx/ucx.h>
 
 #include <functional>
@@ -57,37 +58,11 @@ class PendingSubscription
 PendingSubscription prepare(const Offer &, bool every, SubscriptionOptions = {},
                             std::uint32_t range = 0);
 
-enum class GpuEventState
-{
-    Pending,
-    Done,
-    Failed
-};
-struct GpuEvent
-{
-    void *handle = nullptr;
-};
-struct Allocation
-{
-    void *base = nullptr;
-    std::size_t bytes = 0;
-    int gpu = -1;
-    bool pinned = false;
-};
-// What the transport needs of a GPU; tango-ucx-cuda implements it and registers itself.
-struct GpuRuntime
-{
-    virtual Allocation allocate(int gpu, std::size_t bytes) = 0;
-    virtual Allocation allocate_pinned(int gpu, std::size_t bytes) = 0;
-    virtual void release(Allocation) = 0;
-    virtual GpuEvent make_event(int gpu) = 0;
-    virtual void destroy_event(GpuEvent) = 0;
-    // Never throws: a failed record shows as Failed at query.
-    virtual void record(GpuEvent, GpuStream) = 0;
-    virtual GpuEventState query(GpuEvent) = 0;
-    virtual void copy_to_host(void *to, const void *from, std::size_t bytes) = 0;
-    virtual ~GpuRuntime() = default;
-};
+// The GPU runtime's interface lives in testing.h, where a test registers a fake.
+using testing::Allocation;
+using testing::GpuEvent;
+using testing::GpuEventState;
+using testing::GpuRuntime;
 void register_gpu_runtime(GpuRuntime &);
 
 } // namespace TangoUcx::transport
