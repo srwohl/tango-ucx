@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include <tango-ucx/testing.h>
 
+#include "memory.h"
 #include "transport.h"
 #include "wire.h"
 
@@ -70,8 +71,10 @@ std::string ucx_stream(const Publisher &publisher)
 {
     return transport::ucx_stream(publisher);
 }
-void register_gpu_runtime(GpuRuntime &runtime)
+GpuRuntime *register_gpu_runtime(GpuRuntime &runtime)
 {
+    auto *earlier = transport::gpu_runtime();
     transport::register_gpu_runtime(runtime);
+    return earlier;
 }
 } // namespace TangoUcx::testing

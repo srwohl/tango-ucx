@@ -87,5 +87,6 @@ struct GpuRuntime
     virtual void copy_to_host(void *to, const void *from, std::size_t bytes) = 0;
     virtual ~GpuRuntime() = default;
 };
-void register_gpu_runtime(GpuRuntime &);
+// Returns the runtime it replaces, null when there was none, so a fake can wrap and restore it.
+GpuRuntime *register_gpu_runtime(GpuRuntime &);
 } // namespace TangoUcx::testing

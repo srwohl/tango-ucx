@@ -132,6 +132,6 @@ class CudaRuntime final : public GpuRuntime
     }
 };
 CudaRuntime runtime;
-[[maybe_unused]] const bool registered = (register_gpu_runtime(runtime), true);
+[[maybe_unused]] const bool registered = (transport::register_gpu_runtime(runtime), true);
 } // namespace
 } // namespace TangoUcx::transport
