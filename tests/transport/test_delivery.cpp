@@ -52,10 +52,12 @@ struct Reader
             });
     }
 };
-Subscription open(Publisher &publisher, bool every, std::uint32_t range)
+Subscription open(Publisher &publisher, bool every, std::uint32_t range, bool large)
 {
     auto options = test::small_options();
-    options.budget = 128ull << 10; // a ring of a few dozen rows, which the longer runs wrap
+    // A ring of a few dozen rows of small frames, which the longer runs wrap, or of 1 MiB frames
+    // sent by rendezvous, whose End must wait for every send to complete.
+    options.budget = large ? 24ull << 20 : 128ull << 10;
     if(range)
         options.batch = k_batch;
     auto pending = transport::prepare(test::offer_of(publisher), every, options, range);
@@ -72,19 +74,27 @@ TEST_CASE("every, latest and pull keep their promises when they share an instanc
     int everies = pick(0, 2), latests = pick(0, 2), pullers = pick(0, 3);
     if(everies + latests + pullers == 0)
         everies = 1;
-    int frames = pick(1, 160), cancels = pick(0, 6);
-    INFO("seed " << seed << ": " << everies << " every, " << latests << " latest, " << pullers
-                 << " pullers, " << frames << " frames, " << cancels << " cancelled slots");
+    bool large = seed % 4 == 3;
+    int frames = large ? pick(1, 24) : pick(1, 160), cancels = pick(0, 6);
+    INFO("seed " << seed << ": " << (large ? "1 MiB" : "128 byte") << " frames, " << everies
+                 << " every, " << latests << " latest, " << pullers << " pullers, " << frames
+                 << " frames, " << cancels << " cancelled slots");
 
-    Publisher publisher(test::small_description(),
-                        test::small_limits(std::uint32_t(everies + latests + pullers)));
+    auto limits = test::small_limits(std::uint32_t(everies + latests + pullers));
+    auto description = test::small_description();
+    if(large)
+    {
+        description.shape = {1 << 20};
+        limits.budget = 32ull << 20;
+    }
+    Publisher publisher(description, limits);
     std::deque<Reader> every, latest, pull; // deque: a started reader never moves
     for(int i = 0; i < everies; ++i)
-        every.emplace_back(open(publisher, true, 0)).start(false);
+        every.emplace_back(open(publisher, true, 0, large)).start(false);
     for(int i = 0; i < latests; ++i)
-        latest.emplace_back(open(publisher, false, 0)).start(false);
+        latest.emplace_back(open(publisher, false, 0, large)).start(false);
     for(int i = 0; i < pullers; ++i)
-        pull.emplace_back(open(publisher, false, k_range)).start(true);
+        pull.emplace_back(open(publisher, false, k_range, large)).start(true);
 
     // Cancelled slots fall at random among the published frames, and use no frame index.
     std::vector<char> plan(std::size_t(frames + cancels), 0);

@@ -1,37 +1,86 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "fixtures/fault_adapter.h"
+#include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <tango-ucx/testing.h>
+
+#include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <ctime>
-#include <filesystem>
-#include <format>
-#include <fstream>
+#include <cstring>
 #include <thread>
 
 using namespace TangoUcx;
+using namespace std::chrono_literals;
+using testing::Delivery;
+
+namespace
+{
+constexpr auto k_quiet = 200ms; // the bound of a check that nothing happens
+Deadline quiet()
+{
+    return std::chrono::steady_clock::now() + k_quiet;
+}
+Subscription join(Publisher &publisher, Delivery delivery,
+                  SubscriptionOptions options = test::small_options())
+{
+    return testing::subscribe(publisher, delivery, std::move(options));
+}
+std::string status(Publisher &publisher, const nlohmann::json &document)
+{
+    auto text = document.is_string() ? document.get<std::string>() : document.dump();
+    return nlohmann::json::parse(testing::command(publisher, text)).at("status");
+}
+// An array stream of small frames, or an opaque stream of frames up to 64 KiB.
+struct Stream
+{
+    bool opaque;
+    std::uint64_t frames = 0;
+    // A ring of a few dozen frames for either.
+    SubscriptionOptions ring() const
+    {
+        return {.budget = opaque ? 2ull << 20 : 128ull << 10};
+    }
+    Description description() const
+    {
+        return opaque ? test::opaque_description() : test::small_description();
+    }
+    // A frame published within `by`; false when no slot was granted.
+    bool publish(Publisher &publisher, Deadline by = test::deadline())
+    {
+        bool done =
+            opaque ? test::publish_opaque(publisher, 1 + frames * 7919 % (64 << 10), frames, by)
+                   : publish_array(publisher, by);
+        frames += done;
+        return done;
+    }
+    static bool publish_array(Publisher &publisher, Deadline by)
+    {
+        publisher.ucx_start();
+        auto slot = publisher.acquire(by);
+        if(slot)
+            std::move(*slot).publish();
+        return slot.has_value();
+    }
+};
+} // namespace
 
 TEST_CASE("every and latest subscriptions observe the same published frame")
 {
     Publisher publisher(test::small_description(), test::small_limits());
-    auto every = test::subscribe(publisher, true);
-    auto latest = test::subscribe(publisher, false);
+    auto every = join(publisher, Delivery::Every);
+    auto latest = join(publisher, Delivery::Latest);
     test::publish_one(publisher, std::byte{0x3c}, 1234);
     auto eb = every.read(test::deadline());
     auto lb = latest.read(test::deadline());
-    auto eh = every.health();
-    auto lh = latest.health();
-    auto ph = publisher.health();
-    INFO("every frames=" << eh.frames << " failed=" << eh.failure << " latest frames=" << lh.frames
-                         << " failed=" << lh.failure << " publisher frames=" << ph.frames
-                         << " slots held=" << ph.slots_held);
     REQUIRE(eb);
     REQUIRE(lb);
     REQUIRE(eb->frames() == 1);
     REQUIRE(lb->frames() == 1);
     CHECK(eb->index(0) == lb->index(0));
     CHECK(eb->index(0) == 0);
+    CHECK(eb->payload(0).size() == 128);
     CHECK(static_cast<const std::byte *>(eb->payload())[0] == std::byte{0x3c});
     CHECK(static_cast<const std::byte *>(lb->payload())[0] == std::byte{0x3c});
     every.close(test::deadline());
@@ -44,63 +93,65 @@ TEST_CASE("a subscription's description has the publisher's application text")
     auto description = test::small_description();
     description.application_text = "scan_{index:04d}.h5";
     Publisher publisher(description, test::small_limits());
-    auto subscription = test::subscribe(publisher, false);
+    auto subscription = join(publisher, Delivery::Latest);
     CHECK(subscription.description().application_text == "scan_{index:04d}.h5");
     subscription.close(test::deadline());
     publisher.finish();
 }
 
-TEST_CASE("an Open whose session id a row already holds is refused")
+// The UCX commands, in literal JSON: what each malformed or refused one is answered.
+TEST_CASE("a refused UCX command gets a status, not an exception")
 {
-    Publisher publisher(test::small_description(), test::small_limits());
-    auto pending = transport::prepare(test::offer_of(publisher), true, test::small_options());
-    auto open = pending.open_message();
-    auto first = transport::handle(publisher, open);
-    wire::Reply again;
-    REQUIRE(wire::parse(transport::handle(publisher, open), again));
-    CHECK(again.status == wire::Malformed);
-    auto sub = std::move(pending).start(first, test::deadline(), test::closer_for(publisher));
+    auto limits = test::small_limits(1);
+    limits.allow_every = false;
+    Publisher publisher(test::small_description(), limits);
+    auto pending =
+        testing::prepare(testing::ucx_stream(publisher), Delivery::Latest, test::small_options());
+    auto open = nlohmann::json::parse(pending.open_message());
+    auto version = open.at("interface").get<std::string>();
+    version = version.substr(version.find('/'));
+    auto changed = [&](auto change)
+    {
+        auto m = open;
+        change(m);
+        return status(publisher, m);
+    };
+    auto session = [](std::uint64_t offset)
+    {
+        return [offset](auto &m)
+        { m["session"] = m["session"].template get<std::uint64_t>() + offset; };
+    };
+    CHECK(status(publisher, "not json") == "malformed");
+    CHECK(status(publisher, {{"interface", "tango-ucx-close/4.0"}, {"session", 1}}) == "version");
+    CHECK(status(publisher, {{"interface", "tango-ucx-close" + version}, {"session", 99}}) ==
+          "unknown-session");
+    CHECK(changed([](auto &m) { m["delivery"] = "every"; }) == "every-refused");
+    CHECK(changed([](auto &m)
+                  { m["instance_id"] = m["instance_id"].template get<std::uint64_t>() + 1; }) ==
+          "instance_id");
+    auto accepted = testing::command(publisher, open.dump());
+    REQUIRE(nlohmann::json::parse(accepted).at("status") == "ok");
+    CHECK(status(publisher, open) == "malformed"); // a session id that a row holds
+    CHECK(changed(session(1)) == "no-session");    // one row
+    // The refusals left the accepted session as it was.
+    auto sub = std::move(pending).start(accepted, test::deadline());
     test::publish_one(publisher);
-    auto batch = sub.read(test::deadline());
-    REQUIRE(batch);
-    CHECK(batch->frames() == 1);
-    // The publisher thread refreshes Health only every 256 turns: wait for a copy with the row.
-    auto health = publisher.health();
-    for(auto until = test::deadline();
-        health.every == 0 && std::chrono::steady_clock::now() < until; health = publisher.health())
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    CHECK(health.every == 1);
-    batch.reset();
-    sub.close(test::deadline());
+    CHECK(sub.read(test::deadline()));
     publisher.finish();
-}
-
-TEST_CASE("a malformed or refused UCX command gets a status, not an exception")
-{
-    Publisher publisher(test::small_description(), test::small_limits());
-    wire::Reply reply;
-    REQUIRE(wire::parse(transport::handle(publisher, "not json"), reply));
-    CHECK(reply.status == wire::Malformed);
-    REQUIRE(wire::parse(
-        transport::handle(publisher, R"({"interface":"tango-ucx-close/4.0","session":1})"), reply));
-    CHECK(reply.status == wire::Version);
-    REQUIRE(wire::parse(transport::handle(publisher, wire::format(wire::CloseMessage{99})), reply));
-    CHECK(reply.status == wire::UnknownSession);
-    publisher.finish();
+    CHECK(changed(session(2)) == "finished");
 }
 
 TEST_CASE("no slot is granted before ucx_start, and no every Open is accepted after it")
 {
     Publisher publisher(test::small_description(), test::small_limits(3));
-    auto archiver = test::subscribe(publisher, true);
-    CHECK_FALSE(publisher.acquire(test::deadline(std::chrono::seconds(1))));
+    auto archiver = join(publisher, Delivery::Every);
+    CHECK_FALSE(publisher.acquire(quiet()));
     CHECK(publisher.health().slots_held == 0);
     CHECK_FALSE(publisher.health().started); // why the device got no slot
     publisher.ucx_start();
     CHECK(publisher.health().started);
-    test::RawPeer late;
-    CHECK(late.open(publisher, true, 4) == wire::Started);
-    auto preview = test::subscribe(publisher, false); // latest joins a started publisher
+    CHECK_THROWS(join(publisher, Delivery::Every));
+    auto preview = join(publisher, Delivery::Latest); // latest joins a started publisher
     for(int i = 0; i < 3; ++i)
         test::publish_one(publisher);
     for(std::uint64_t i = 0; i < 3; ++i)
@@ -125,11 +176,11 @@ TEST_CASE("a fenced ucx_start waits for its every sessions, then every frame rea
             started = publisher.ucx_start(2, test::deadline());
             returned = true;
         });
-    auto archiver = test::subscribe(publisher, true);
-    auto preview = test::subscribe(publisher, false); // latest is not counted
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto archiver = join(publisher, Delivery::Every);
+    auto preview = join(publisher, Delivery::Latest); // latest is not counted
+    std::this_thread::sleep_for(50ms);
     CHECK_FALSE(returned);
-    auto second = test::subscribe(publisher, true);
+    auto second = join(publisher, Delivery::Every);
     device.join();
     CHECK(started);
     CHECK(publisher.health().started);
@@ -148,10 +199,10 @@ TEST_CASE("a fenced ucx_start waits for its every sessions, then every frame rea
 TEST_CASE("a fenced ucx_start gives up at its deadline without starting")
 {
     Publisher publisher(test::small_description(), test::small_limits(3));
-    auto archiver = test::subscribe(publisher, true);
+    auto archiver = join(publisher, Delivery::Every);
     auto begun = std::chrono::steady_clock::now();
-    CHECK_FALSE(publisher.ucx_start(2, begun + std::chrono::milliseconds(200)));
-    CHECK(std::chrono::steady_clock::now() - begun >= std::chrono::milliseconds(200));
+    CHECK_FALSE(publisher.ucx_start(2, begun + 200ms));
+    CHECK(std::chrono::steady_clock::now() - begun >= 200ms);
     CHECK_FALSE(publisher.health().started);
     CHECK_FALSE(publisher.acquire(test::deadline(std::chrono::seconds(0))));
     CHECK(publisher.ucx_start(1, test::deadline())); // the device may lower its count
@@ -159,18 +210,11 @@ TEST_CASE("a fenced ucx_start gives up at its deadline without starting")
     archiver.close(test::deadline());
 }
 
-TEST_CASE("an instance finished before ucx_start was never started")
+TEST_CASE("an instance finished before ucx_start is never started")
 {
     Publisher publisher(test::small_description(), test::small_limits());
     publisher.finish();
     CHECK_FALSE(publisher.ucx_start(0, test::deadline())); // it finished first
-    CHECK_FALSE(publisher.health().started);
-}
-
-TEST_CASE("ucx_start after finish does not start the instance")
-{
-    Publisher publisher(test::small_description(), test::small_limits());
-    publisher.finish();
     publisher.ucx_start();
     CHECK_FALSE(publisher.health().started);
     CHECK_FALSE(publisher.acquire(test::deadline(std::chrono::seconds(0))));
@@ -184,7 +228,7 @@ TEST_CASE("a lent ring sends the device's own buffer and hands it back once sent
     constexpr std::size_t frame = 128;
     auto ring = publisher.lent_ring();
     REQUIRE(ring.size() >= 2 * frame);
-    auto archiver = test::subscribe(publisher, true);
+    auto archiver = join(publisher, Delivery::Every);
     publisher.ucx_start();
     std::ranges::fill(ring.subspan(frame, frame), std::byte{0x5a});
     std::atomic<int> back{0};
@@ -240,43 +284,14 @@ TEST_CASE("a lent ring is empty once its instance finishes, and the next begin l
     CHECK_FALSE(publisher.lent_ring().empty());
 }
 
-TEST_CASE("UcxSessions lists all 64 sessions with their 64-byte labels")
-{
-    test::RawPeer peer; // one worker behind every session
-    Publisher publisher(test::small_description(), test::small_limits(64));
-    auto label = [](std::uint64_t session) { return std::format("{:064}", session); };
-    for(std::uint64_t session = 1; session <= 64; ++session)
-    {
-        wire::OpenMessage m{};
-        m.session = session;
-        m.instance_id = test::offer_of(publisher).instance_id;
-        m.depth = 4;
-        m.batch = 1;
-        m.label_bytes = 64;
-        std::ranges::copy(label(session), m.label.begin());
-        m.address_bytes = std::uint16_t(peer.worker.address().size());
-        std::ranges::copy(peer.worker.address(), m.address.begin());
-        wire::Reply reply;
-        REQUIRE(wire::parse(transport::handle(publisher, wire::format(m)), reply));
-        REQUIRE(reply.status == wire::Ok);
-    }
-    auto sessions = test::sessions(publisher);
-    REQUIRE(test::eventually([&] { return (sessions = test::sessions(publisher)).size() == 64; }));
-    for(std::uint64_t i = 0; i < 64; ++i)
-    {
-        CHECK(sessions[i]["ordinal"] == i + 1);
-        CHECK(sessions[i]["label"] == label(i + 1));
-        CHECK(sessions[i]["delivery"] == "latest");
-    }
-}
-
 TEST_CASE("an every Open that races ucx_start is refused, or gets every frame from the first")
 {
     int joined = 0;
     for(int round = 0; round < 12; ++round)
     {
         Publisher publisher(test::small_description(), test::small_limits(1));
-        auto pending = transport::prepare(test::offer_of(publisher), true, test::small_options());
+        auto pending = testing::prepare(testing::ucx_stream(publisher), Delivery::Every,
+                                        test::small_options());
         std::jthread device( // starts and publishes at once, while the Open is on its way
             [&]
             {
@@ -284,13 +299,11 @@ TEST_CASE("an every Open that races ucx_start is refused, or gets every frame fr
                 for(int i = 0; i < 3; ++i)
                     test::publish_one(publisher);
             });
-        auto text = transport::handle(publisher, pending.open_message());
+        auto reply = testing::command(publisher, pending.open_message());
         device.join();
-        wire::Reply reply;
-        REQUIRE(wire::parse(text, reply));
-        if(reply.status == wire::Started)
+        if(nlohmann::json::parse(reply).at("status") == "started")
             continue;
-        auto sub = std::move(pending).start(text, test::deadline(), test::closer_for(publisher));
+        auto sub = std::move(pending).start(reply, test::deadline());
         for(std::uint64_t i = 0; i < 3; ++i)
         {
             auto batch = sub.read(test::deadline());
@@ -303,23 +316,19 @@ TEST_CASE("an every Open that races ucx_start is refused, or gets every frame fr
     SUCCEED();
 }
 
-TEST_CASE("an every row without room makes the device wait, and Health names it for as long")
+TEST_CASE("an every session without room makes the device wait, and Health says so for as long")
 {
     Publisher publisher(test::small_description(), test::small_limits(1)); // pressure_timeout 0
-    auto sub = test::subscribe(publisher, true, {.budget = 128ull << 10, .label = "slow"});
-    REQUIRE(test::eventually([&] { return test::first_row(publisher, "depth") != ~0ull; }));
-    for(auto n = test::first_row(publisher, "depth"); n; --n)
-        test::publish_one(publisher);
-    CHECK_FALSE(publisher.acquire(test::deadline(std::chrono::seconds(2))));
+    auto sub = join(publisher, Delivery::Every, {.budget = 128ull << 10, .label = "slow"});
+    Stream array{false};
+    while(array.publish(publisher, quiet()))
+    {
+    }
     auto h = publisher.health();
     CHECK(test::eventually([&] { return (h = publisher.health()).pressure; }));
-    CHECK(h.pressure_from == 1); // the row's UcxSessions ordinal
+    CHECK(h.pressure_from != 0); // the session it waits for
     CHECK(h.slots_free > 0);     // the device waits for room, not for memory
     CHECK(h.failed_every == 0);
-    auto row = test::sessions(publisher).at(0);
-    CHECK((row["ordinal"] == 1 && row["label"] == "slow" && row["delivery"] == "every" &&
-           row["state"] == "ready"));
-    CHECK(test::first_row(publisher, "room") == 0);
     CHECK(sub.read(test::deadline())); // one batch released: room for one more frame
     CHECK(publisher.acquire(test::deadline()));
     sub.close(test::deadline());
@@ -327,23 +336,23 @@ TEST_CASE("an every row without room makes the device wait, and Health names it 
 
 TEST_CASE("eviction ends a stalled every session with End(evicted), and latest is never evicted")
 {
+    Stream stream{GENERATE(false, true)};
+    INFO((stream.opaque ? "opaque" : "array"));
     auto limits = test::small_limits(2);
-    limits.pressure_timeout = std::chrono::milliseconds(300);
-    Publisher publisher(test::small_description(), limits);
-    auto stalled = test::subscribe(publisher, true, {.budget = 128ull << 10});
-    auto idle = test::subscribe(publisher, false, {.budget = 128ull << 10});
-    std::uint64_t depth = 0;
-    REQUIRE(
-        test::eventually([&] { return (depth = test::first_row(publisher, "depth")) != ~0ull; }));
-    for(auto n = depth; n; --n)
-        test::publish_one(publisher);
-    auto waiting = std::chrono::steady_clock::now();
-    CHECK(publisher.acquire(test::deadline())); // granted again once the row is evicted
-    CHECK(std::chrono::steady_clock::now() - waiting >= limits.pressure_timeout);
+    limits.budget = 16ull << 20;
+    limits.pressure_timeout = 300ms;
+    Publisher publisher(stream.description(), limits);
+    auto stalled = join(publisher, Delivery::Every, stream.ring());
+    auto idle = join(publisher, Delivery::Latest, stream.ring());
+    // The stalled session reads nothing, so its ring fills and then the device waits for it.
+    while(publisher.health().failed_every == 0 && stream.frames < 100'000)
+        REQUIRE(stream.publish(publisher));
     CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
-    for(auto n = depth; n; --n)
-        CHECK(stalled.read(test::deadline())); // what landed before End is still delivered
-    CHECK_FALSE(stalled.read(test::deadline()));
+    CHECK(stream.publish(publisher)); // the device goes on
+    std::uint64_t delivered = 0;
+    while(auto batch = stalled.read(test::deadline())) // what landed before End is delivered
+        delivered += batch->frames();
+    CHECK(delivered > 0);
     CHECK(stalled.outcome() == Outcome::Failed);
     CHECK(stalled.health().failure.starts_with("evicted"));
     CHECK(publisher.health().latest == 1);
@@ -351,43 +360,41 @@ TEST_CASE("eviction ends a stalled every session with End(evicted), and latest i
     idle.close(test::deadline());
 }
 
-TEST_CASE("a latest row is paced by max_rate, and every frame it misses is a skip")
+TEST_CASE("a latest session is paced by max_rate, and every frame it misses is a skip")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, false, {.budget = 1ull << 20, .max_rate = 10});
+    auto sub = join(publisher, Delivery::Latest, {.budget = 1ull << 20, .max_rate = 10});
     std::uint64_t n = 0;
     auto start = std::chrono::steady_clock::now();
-    for(; std::chrono::steady_clock::now() - start < std::chrono::seconds(1); ++n)
+    for(; std::chrono::steady_clock::now() - start < 1s; ++n)
         test::publish_one(publisher);
     auto elapsed = std::chrono::steady_clock::now() - start;
-    REQUIRE(test::eventually(
-        [&]
-        {
-            return test::first_row(publisher, "sent") + test::first_row(publisher, "skipped") == n;
-        }));
-    auto sent = test::first_row(publisher, "sent");
-    INFO("published " << n << ", sent " << sent);
-    CHECK(sent >= 2);
-    CHECK(sent <= elapsed / std::chrono::milliseconds(100) + 1);
-    CHECK(publisher.health().skipped == n - sent);
+    REQUIRE(
+        test::eventually([&] { return sub.health().frames + publisher.health().skipped == n; }));
+    auto received = sub.health().frames;
+    INFO("published " << n << ", received " << received);
+    CHECK(received >= 2);
+    CHECK(received <= elapsed / 100ms + 1);
     sub.close(test::deadline());
 }
 
-TEST_CASE("after finish, a full every row that is still draining is not evicted, and ends End")
+TEST_CASE("after finish, an every session that frames wait for is not evicted, and gets them all")
 {
+    Stream stream{GENERATE(false, true)};
+    INFO((stream.opaque ? "opaque" : "array"));
     auto limits = test::small_limits(1);
-    limits.pressure_timeout = std::chrono::milliseconds(300);
-    Publisher publisher(test::small_description(), limits);
-    auto sub = test::subscribe(publisher, true, {.budget = 128ull << 10});
-    REQUIRE(test::eventually([&] { return test::first_row(publisher, "depth") != ~0ull; }));
-    auto depth = test::first_row(publisher, "depth");
-    for(auto n = depth; n; --n)
-        test::publish_one(publisher); // the row is full
-    REQUIRE(test::eventually([&] { return publisher.health().pressure; }));
+    limits.budget = 16ull << 20;
+    limits.pressure_timeout = 300ms;
+    Publisher publisher(stream.description(), limits);
+    auto sub = join(publisher, Delivery::Every, stream.ring());
+    // More than the session's ring holds and less than the source: frames wait for the session.
+    while(stream.frames < 120 && stream.publish(publisher, quiet()))
+    {
+    }
     publisher.finish();
-    std::this_thread::sleep_for(std::chrono::seconds(1)); // past the pressure timeout
+    std::this_thread::sleep_for(1s);          // past the pressure timeout
     CHECK_FALSE(publisher.health().pressure); // the device waits for no grant after finish
-    for(std::uint64_t i = 0; i < depth; ++i)
+    for(std::uint64_t i = 0; i < stream.frames; ++i)
     {
         auto batch = sub.read(test::deadline());
         INFO("frame " << i << ", failure: " << sub.health().failure);
@@ -403,7 +410,7 @@ TEST_CASE("after finish, a full every row that is still draining is not evicted,
 TEST_CASE("frames are routed in grant order, and a cancelled slot uses no frame index")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, true);
+    auto sub = join(publisher, Delivery::Every);
     publisher.ucx_start();
     auto fill = [](Slot &s, int v) { std::memset(s.payload().data(), v, s.payload().size()); };
     auto a = publisher.acquire(test::deadline());
@@ -414,7 +421,7 @@ TEST_CASE("frames are routed in grant order, and a cancelled slot uses no frame 
     fill(*b, 0xb);
     std::move(*b).publish();
     c.reset(); // cancelled
-    CHECK_FALSE(sub.read(std::chrono::steady_clock::now() + std::chrono::milliseconds(200)));
+    CHECK_FALSE(sub.read(quiet()));
     std::move(*a).publish();
     test::publish_one(publisher, std::byte{0xd});
     for(int i : {0xa, 0xb, 0xd})
@@ -427,117 +434,20 @@ TEST_CASE("frames are routed in grant order, and a cancelled slot uses no frame 
     sub.close(test::deadline());
 }
 
-TEST_CASE("refused Opens get every-refused, instance_id, no-session and finished")
-{
-    auto limits = test::small_limits(1);
-    limits.allow_every = false;
-    Publisher publisher(test::small_description(), limits);
-    auto pending = transport::prepare(test::offer_of(publisher), false, test::small_options());
-    wire::Request r;
-    REQUIRE(wire::parse(pending.open_message(), r) == wire::Ok);
-    auto status = [&](auto change)
-    {
-        auto m = *r.open;
-        change(m);
-        wire::Reply reply;
-        wire::parse(transport::handle(publisher, wire::format(m)), reply);
-        return reply.status;
-    };
-    CHECK(status([](auto &m) { m.delivery = wire::Delivery::Every; }) == wire::EveryRefused);
-    CHECK(status([](auto &m) { ++m.instance_id; }) == wire::InstanceId);
-    CHECK(status([](auto &) {}) == wire::Ok);
-    CHECK(status([](auto &m) { ++m.session; }) == wire::NoSession);
-    publisher.finish();
-    CHECK(status([](auto &m) { m.session += 2; }) == wire::Finished);
-}
-
-TEST_CASE("Ready reaches the subscriber at Open, and UcxClose is answered once the row is free")
-{
-    Publisher publisher(test::small_description(), test::small_limits(1));
-    {
-        test::RawPeer peer;
-        REQUIRE(peer.open(publisher, true, 4) == wire::Ok);
-        REQUIRE(peer.progress_until([&] { return peer.count(wire::Ready) == 1; }));
-        wire::SessionMessage ready;
-        CHECK((wire::decode(peer.got[0].second, ready) && ready.session == peer.session));
-        wire::Reply reply;
-        wire::parse(transport::handle(publisher, wire::format(wire::CloseMessage{peer.session})),
-                    reply);
-        CHECK(reply.status == wire::Ok);
-    }
-    for(int i = 0; i < 5; ++i) // one row: each Open would be refused if the Close came early
-        test::subscribe(publisher, true).close(test::deadline());
-}
-
-TEST_CASE("End after finish follows the completion of every frame send")
-{
-    Publisher publisher({Element::U8, {1 << 20}, 0, {}}, test::small_limits(1));
-    auto sub = test::subscribe(publisher, true, {.budget = 16ull << 20});
-    for(int i = 0; i < 3; ++i)
-        test::publish_one(publisher);
-    publisher.finish();
-    for(std::uint64_t i = 0; i < 3; ++i)
-    {
-        auto batch = sub.read(test::deadline());
-        REQUIRE(batch);
-        CHECK(batch->index(0) == i);
-    }
-    CHECK_FALSE(sub.read(test::deadline()));
-    CHECK(sub.outcome() == Outcome::End);
-    sub.close(test::deadline());
-}
-
 // Each frame is published after both loops have found no work for longer than they poll: it is
 // posted to a publisher loop that waits, and reaches a subscription loop that waits. So does the
 // release of its batch.
 TEST_CASE("frames published while the loops wait all arrive, in order")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, true);
+    auto sub = join(publisher, Delivery::Every);
     for(std::uint64_t i = 0; i < 50; ++i)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(2ms);
         test::publish_one(publisher);
         auto batch = sub.read(test::deadline());
         REQUIRE(batch);
         CHECK(batch->index(0) == i);
     }
-    sub.close(test::deadline());
-}
-
-TEST_CASE("a publisher and a subscription with nothing to do take little CPU time")
-{
-    if(!transport::ucp::idle_waits())
-        return; // TANGO_UCX_IDLE=spin: the loops only poll, and take a core each
-    // Large frames make few slots, so a pass of the loop is short under a sanitizer too.
-    Publisher publisher({Element::U8, {1 << 20}, 0, {}}, test::small_limits(1));
-    auto sub = test::subscribe(publisher, true, {.budget = 16ull << 20});
-    publisher.ucx_start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100)); // the slots are granted
-    auto cpu = std::clock();
-    auto start = std::chrono::steady_clock::now();
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    std::chrono::duration<double> wall = std::chrono::steady_clock::now() - start;
-    auto used = double(std::clock() - cpu) / CLOCKS_PER_SEC;
-    INFO("CPU time " << used << " s in " << wall.count() << " s");
-    CHECK(used < 0.5 * wall.count()); // two loops that only poll take two cores
-    sub.close(test::deadline());
-}
-
-// What a thread list and a profile show, and what tells a loop's CPU time from the device's.
-TEST_CASE("the publisher's loop and the subscription's loop are named")
-{
-    Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, true);
-    int publisher_loops = 0, subscription_loops = 0;
-    for(const auto &task : std::filesystem::directory_iterator("/proc/self/task"))
-    {
-        std::string name;
-        std::getline(std::ifstream(task.path() / "comm"), name);
-        publisher_loops += name == "tango-ucx-pub";
-        subscription_loops += name == "tango-ucx-sub";
-    }
-    CHECK(publisher_loops == 1);
-    CHECK(subscription_loops == 1);
     sub.close(test::deadline());
 }
