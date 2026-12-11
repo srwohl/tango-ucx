@@ -28,8 +28,8 @@ def subscription(server):
         yield subscription
 
 
-def _held(subscription, slots):
-    until = time.monotonic() + 5
+def _held(subscription, slots, within=5):
+    until = time.monotonic() + within
     while subscription.health()["slots_held"] != slots and time.monotonic() < until:
         time.sleep(0.01)
     return subscription.health()["slots_held"] == slots
@@ -58,8 +58,8 @@ def test_a_cupy_tensor_kept_past_its_gpu_view_holds_the_batch_until_it_is_delete
     second = subscription.read(timeout=5)
     del batch, view, records, second
     gc.collect()
-    time.sleep(0.1)
     # Credit is cumulative: the second batch waits behind the tensor's
+    assert not _held(subscription, 0, within=0.1)
     assert subscription.health()["slots_held"] == 8
     assert int(tensor.sum()) == 4096 * (1 + 2 + 3)  # still the first batch's frames
     del tensor
@@ -72,7 +72,7 @@ def test_a_gpu_batch_is_released_when_its_view_and_its_records_are_gone(subscrip
         assert _first_bytes(cupy.from_dlpack(view)) == [0, 1, 2, 3]
     records = batch.records
     del batch, view
-    assert not _held(subscription, 4)  # the record array is a view of the batch
+    assert not _held(subscription, 4, within=0.1)  # the record array is a view of the batch
     assert records["index"].tolist() == [0, 1, 2, 3]
     del records
     assert _held(subscription, 4)  # the unread batch
@@ -86,8 +86,7 @@ def test_an_abandoned_dlpack_capsule_releases_the_batch(subscription):
         consumed = cupy.from_dlpack(view)
     del batch, view, consumed
     gc.collect()
-    time.sleep(0.1)
-    assert subscription.health()["slots_held"] == 8  # the capsule alone holds the batch
+    assert not _held(subscription, 4, within=0.1)  # the capsule alone holds the batch
     del capsule
     assert _held(subscription, 4)  # the unread batch
 

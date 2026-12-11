@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from tango_ucx import Failed
 from tango_ucx._async import AsyncSubscription
 
 
@@ -81,49 +82,27 @@ def test_async_iteration_reads_a_batch_when_fd_becomes_readable():
         sub.dispose()
 
 
-def test_async_iteration_stops_after_end_and_keeps_batch_order():
+@pytest.mark.parametrize("outcome", ["end", "cancelled", "failed"])
+def test_async_iteration_gives_batches_in_order_then_the_outcome(outcome):
     sub = FakeSubscription()
     batches = [FakeBatch(), FakeBatch()]
-    sub.push_batch(batches[0])
-    sub.push_batch(batches[1])
-    sub.push_outcome("end")
+    for batch in batches:
+        sub.push_batch(batch)
+    sub.push_outcome(outcome)
+    received = []
 
     async def receive_all():
-        return [batch async for batch in sub]
+        async for batch in sub:
+            received.append(batch)
 
     try:
-        assert asyncio.run(receive_all()) == batches
-    finally:
-        sub.dispose()
-
-
-def test_async_iteration_stops_after_cancelled_outcome():
-    sub = FakeSubscription()
-    sub.push_outcome("cancelled")
-
-    async def receive():
-        return await sub.__anext__()
-
-    try:
-        with pytest.raises(StopAsyncIteration):
-            asyncio.run(receive())
-    finally:
-        sub.dispose()
-
-
-def test_async_iteration_raises_failed_with_failure_and_last_index():
-    from tango_ucx import Failed
-
-    sub = FakeSubscription()
-    sub.push_outcome("failed")
-
-    async def receive():
-        return await sub.__anext__()
-
-    try:
-        with pytest.raises(Failed, match="publisher stopped") as error:
-            asyncio.run(receive())
-        assert error.value.last_index == 4
+        if outcome == "failed":
+            with pytest.raises(Failed, match="publisher stopped") as error:
+                asyncio.run(receive_all())
+            assert error.value.last_index == 4
+        else:
+            asyncio.run(receive_all())
+        assert received == batches
     finally:
         sub.dispose()
 

@@ -150,7 +150,7 @@ def test_nodb_subscription_exposes_readonly_views_that_outlive_close(server):
 
     expected = np.arange(4, dtype=np.uint8)
     indices = []
-    payload = records = None
+    payload = records = copied = None
     while len(indices) < 4:
         batch = subscription.read(timeout=5)
         assert batch is not None, (
@@ -160,6 +160,7 @@ def test_nodb_subscription_exposes_readonly_views_that_outlive_close(server):
         if payload is None:
             payload = batch.array
             records = batch.records
+            copied = batch.copy()
         frame_indices = batch.records["index"].astype(np.uint8)
         indices.extend(frame_indices.tolist())
         assert np.all(batch.array == frame_indices[:, np.newaxis])
@@ -182,6 +183,12 @@ def test_nodb_subscription_exposes_readonly_views_that_outlive_close(server):
         payload.setflags(write=True)
     with pytest.raises(ValueError):
         records.setflags(write=True)
+
+    assert not np.shares_memory(copied.array, payload)
+    assert np.array_equal(copied.array, payload)
+    assert np.array_equal(copied.records, records)
+    with pytest.raises(ValueError, match="timeout"):
+        subscription.read(timeout=float("nan"))
 
     subscription.close()
     del subscription

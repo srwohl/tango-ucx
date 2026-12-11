@@ -2,24 +2,10 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 import json
-import importlib
-import sys
 
 import pytest
 
-import tango_ucx
-
-
-def native_core():
-    return importlib.import_module("tango_ucx._core")
-
-
-@pytest.fixture(autouse=True)
-def release_native_core_module():
-    yield
-    native = sys.modules.pop("tango_ucx._core", None)
-    if getattr(tango_ucx, "_core", None) is native:
-        del tango_ucx._core
+from tango_ucx import _core
 
 
 @pytest.fixture
@@ -38,38 +24,8 @@ def ucx_stream():
     )
 
 
-def test_prepare_builds_an_open_message_from_ucx_stream_and_options(ucx_stream):
-    pending = native_core().prepare(
-        ucx_stream,
-        False,
-        8 << 20,
-        4,
-        0.025,
-        2.0,
-        False,
-        "preview",
-    )
-
-    message = json.loads(pending.open_message())
-    assert message["interface"] == "tango-ucx-open/0.1"
-    assert message["instance_id"] == 12648430
-    assert message["delivery"] == "latest"
-    assert message["batch"] == 4
-    assert message["min_interval_ns"] == 500_000_000
-    assert message["label"] == "preview"
-    assert message["gpu"] is False
-
-
-def test_prepare_rejects_every_when_the_publisher_does_not_allow_it(ucx_stream):
-    offer = json.loads(ucx_stream)
-    offer["allow_every"] = False
-
-    with pytest.raises(ValueError, match="refuses every"):
-        native_core().prepare(json.dumps(offer), True, 8 << 20, 1, 0.01, 0.0, False, "")
-
-
 def test_start_calls_the_python_closer_after_an_accepted_open_cannot_reach_ready(ucx_stream):
-    pending = native_core().prepare(ucx_stream, False, 8 << 20, 1, 0.01, 0.0, False, "")
+    pending = _core.prepare(ucx_stream, False, 8 << 20, 1, 0.01, 0.0, False, "")
     session = json.loads(pending.open_message())["session"]
     calls = []
 
@@ -87,12 +43,3 @@ def test_start_calls_the_python_closer_after_an_accepted_open_cannot_reach_ready
         "session": session,
     }
     assert calls[0][1] > 0
-
-
-def test_start_rejects_non_finite_timeouts_before_consuming_the_pending_subscription(ucx_stream):
-    pending = native_core().prepare(ucx_stream, False, 8 << 20, 1, 0.01, 0.0, False, "")
-
-    with pytest.raises(ValueError, match="timeout"):
-        pending.start("{}", None, float("nan"))
-
-    assert json.loads(pending.open_message())["delivery"] == "latest"

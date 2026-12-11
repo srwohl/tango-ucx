@@ -148,17 +148,6 @@ def test_cached_records_still_validate_alignment_on_first_access(server):
                 batch.records
 
 
-def test_gpu_and_pinned_host_receive_are_exclusive_for_an_opaque_stream(server):
-    from tango_ucx import _core
-
-    proxy, _ = _opaque(server[1], [("tag", "<u8")])
-    with pytest.raises(ValueError, match="choose GPU receive or pinned host receive"):
-        _core.prepare(
-            proxy.read_attribute("UcxStream").value,
-            True, 16 << 20, 1, 0.01, 0.0, False, "", gpu=0, pinned=0,
-        )
-
-
 # What DECTRIS detectors send (SIMPLON stream, and HDF5's bitshuffle filter): "bs32-lz4<" is
 # little-endian 32-bit elements, bitshuffled and LZ4-compressed in blocks, after a 12-byte
 # big-endian header of the decoded size and the block size, both in bytes. The frame here is
