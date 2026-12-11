@@ -9,7 +9,7 @@ function(add_ucx_test name source label)
     catch_discover_tests(${name} PROPERTIES LABELS "${label}")
 endfunction()
 
-add_ucx_test(test_plan transport/test_plan.cpp unit)
+add_ucx_test(test_refusals transport/test_refusals.cpp ucx)
 add_ucx_test(test_wire transport/test_wire.cpp unit)
 add_ucx_test(test_ucp transport/test_ucp.cpp ucx)
 add_ucx_test(test_publisher transport/test_publisher.cpp ucx)
