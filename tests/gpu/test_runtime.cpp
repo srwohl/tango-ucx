@@ -4,8 +4,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cuda.h>
 #include <cuda_runtime.h>
-#include <memory.h>
-#include <tables.h>
+#include <memory.h> // the CUDA adapter is the GPU runtime: its interface stays internal
+#include <tango-ucx/testing.h>
 #include <transport.h>
 
 #include <chrono>
@@ -131,7 +131,7 @@ TEST_CASE("a GPU that does not exist and memory that is not there are refused by
 
 TEST_CASE("a source event rejected by CUDA fails publishing and quarantines its allocation")
 {
-    auto before = quarantine().total.load();
+    auto before = Publisher(PublisherLimits{}).health().quarantined_bytes;
     CUdevice gpu = 0;
     CUcontext other = nullptr;
     CUstream stream = nullptr;
@@ -150,16 +150,8 @@ TEST_CASE("a source event rejected by CUDA fails publishing and quarantines its 
         limits.allow_every = true;
         limits.gpu = 0;
         Publisher publisher({Element::U8, {128}}, limits);
-        auto pending = prepare(parse_ucx_stream(ucx_stream(publisher)), true);
         auto deadline = [] { return Deadline::clock::now() + std::chrono::seconds(5); };
-        auto reply = handle(publisher, pending.open_message());
-        auto sub = std::move(pending).start(reply, deadline(),
-                                            [&publisher](std::string_view doc, Deadline)
-                                            {
-                                                wire::Reply reply;
-                                                return wire::parse(handle(publisher, doc), reply) &&
-                                                       reply.status == wire::Ok;
-                                            });
+        auto sub = testing::subscribe(publisher, testing::Delivery::Every);
         publisher.ucx_start();
         auto slot = publisher.acquire(deadline());
         REQUIRE(slot);
@@ -173,6 +165,6 @@ TEST_CASE("a source event rejected by CUDA fails publishing and quarantines its 
         CHECK_THAT(publisher.health().failure, ContainsSubstring("GPU source event failed"));
         CHECK_FALSE(publisher.acquire(deadline()));
     }
-    CHECK(quarantine().total > before);
+    CHECK(Publisher(PublisherLimits{}).health().quarantined_bytes > before);
     REQUIRE(cuCtxDestroy(other) == CUDA_SUCCESS);
 }

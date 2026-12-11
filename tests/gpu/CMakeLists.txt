@@ -11,7 +11,7 @@ set_tests_properties(test_python_gpu PROPERTIES LABELS gpu SKIP_RETURN_CODE 5)
 
 add_executable(test_runtime test_runtime.cpp)
 target_include_directories(test_runtime PRIVATE "${PROJECT_SOURCE_DIR}/src/transport")
-target_link_libraries(test_runtime PRIVATE tango-ucx-cuda CUDA::cuda_driver Catch2::Catch2WithMain)
+target_link_libraries(test_runtime PRIVATE tango-ucx-cuda CUDA::cuda_driver Catch2::Catch2WithMain nlohmann_json::nlohmann_json)
 catch_discover_tests(test_runtime PROPERTIES LABELS gpu)
 
 add_executable(test_receive test_receive.cpp)
