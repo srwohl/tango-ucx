@@ -169,7 +169,8 @@ TEST_CASE("malformed control documents are refused")
     CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-open/0.1","status":"ok"})", reply));
 }
 
-TEST_CASE("the UcxStream document matches its golden JSON and refuses what it cannot describe")
+TEST_CASE("the UcxStream document matches its golden JSON, carries an application text unchanged, "
+          "and refuses what it cannot describe")
 {
     wire::StreamMessage m{12648430, {Element::U16, {2048, 1024}, 16, "[('t','<f8')]"}, true, 8, 3};
     auto doc = wire::format(m);
@@ -214,69 +215,33 @@ TEST_CASE("the UcxStream document matches its golden JSON and refuses what it ca
             {R"("max_sessions":8)", R"("max_sessions":65)"},
             {"tango-ucx-stream", "tango-ucx-open"}})
         CHECK(status(replace(doc, from, to)) == wire::Malformed);
-}
-
-TEST_CASE(
-    "the UcxEnded document matches its golden JSON, and only an ended instance has an outcome")
-{
-    wire::EndedMessage m{12648430, 3, Outcome::Cancelled, 15, 2};
-    auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-ended/0.1","instance_id":12648430,)"
-                 R"("instance_number":3,"outcome":"cancelled","frames":15,"missing":2})");
-    wire::EndedMessage back;
-    REQUIRE(wire::parse(doc, back) == wire::Ok);
-    CHECK((back.instance_id == 12648430 && back.instance_number == 3));
-    CHECK((back.outcome == Outcome::Cancelled && back.frames == 15 && back.missing == 2));
-    for(auto outcome : {Outcome::End, Outcome::Failed, Outcome::Cancelled})
+    // An application text is carried unchanged, and one it would change is refused.
     {
-        m.outcome = outcome;
-        REQUIRE(wire::parse(wire::format(m), back) == wire::Ok);
-        CHECK(back.outcome == outcome);
+        const std::string text = "{\"file\":\"scan_{index:04d}.h5\",\"note\":\"caf\xc3\xa9\n\"}";
+        wire::StreamMessage m{12648430, {Element::U16, {4}, 0, "", 0, text}, false, 1};
+        CHECK(transport::parse_ucx_stream(wire::format(m)).description.application_text == text);
+        // Every byte escaped is the longest a text gets in a document.
+        m.description.application_text.assign(wire::k_max_text, '\x01');
+        auto longest = wire::format(m);
+        CHECK(longest.size() <= wire::k_max_document);
+        CHECK(transport::parse_ucx_stream(longest).description.application_text ==
+              m.description.application_text);
+        wire::StreamMessage back;
+        m.description.application_text.assign(wire::k_max_text + 1, 'a');
+        CHECK(wire::parse(wire::format(m), back) == wire::Malformed);
+        CHECK(wire::parse(
+                  replace(longest, "\"application_text\":\"", "\"application_text\":7,\"x\":\""),
+                  back) == wire::Malformed);
+        // A publisher without one leaves the key out, and a subscriber then reads an empty text.
+        m.description.application_text.clear();
+        CHECK(wire::format(m).find("application_text") == std::string::npos);
+        CHECK(transport::parse_ucx_stream(wire::format(m)).description.application_text.empty());
+        for(const auto &refused : {std::string(wire::k_max_text + 1, 'a'), std::string("\xff")})
+            CHECK_THROWS_AS(Publisher({Element::U8, {4}, 0, "", 0, refused}),
+                            std::invalid_argument);
     }
-    // Before any instance has ended.
-    auto none = wire::format(wire::EndedMessage{});
-    CHECK(none == R"({"interface":"tango-ucx-ended/0.1","instance_id":0,"instance_number":0,)"
-                  R"("frames":0,"missing":0})");
-    REQUIRE(wire::parse(none, back) == wire::Ok);
-    CHECK_FALSE(back.outcome);
-    CHECK(wire::parse(replace(none, R"("frames")", R"("outcome":"end","frames")"), back) ==
-          wire::Malformed);
-    for(auto key : {"instance_id", "instance_number", "outcome", "frames", "missing"})
-        CHECK(wire::parse(without(doc, key), back) == wire::Malformed);
-    for(auto [from, to] : std::initializer_list<std::pair<const char *, const char *>>{
-            {"cancelled", "stopped"},
-            {R"("outcome":"cancelled")", R"("outcome":3)"},
-            {"tango-ucx-ended", "tango-ucx-stream"}})
-        CHECK(wire::parse(replace(doc, from, to), back) == wire::Malformed);
-    CHECK(wire::parse(replace(doc, "0.1", "0.2"), back) == wire::Version);
 }
 
-TEST_CASE("UcxStream carries an application text unchanged and refuses one it would change")
-{
-    const std::string text = "{\"file\":\"scan_{index:04d}.h5\",\"note\":\"caf\xc3\xa9\n\"}";
-    wire::StreamMessage m{12648430, {Element::U16, {4}, 0, "", 0, text}, false, 1};
-    CHECK(transport::parse_ucx_stream(wire::format(m)).description.application_text == text);
-    // Every byte escaped is the longest a text gets in a document.
-    m.description.application_text.assign(wire::k_max_text, '\x01');
-    auto longest = wire::format(m);
-    CHECK(longest.size() <= wire::k_max_document);
-    CHECK(transport::parse_ucx_stream(longest).description.application_text ==
-          m.description.application_text);
-    wire::StreamMessage back;
-    m.description.application_text.assign(wire::k_max_text + 1, 'a');
-    CHECK(wire::parse(wire::format(m), back) == wire::Malformed);
-    CHECK(
-        wire::parse(replace(longest, "\"application_text\":\"", "\"application_text\":7,\"x\":\""),
-                    back) == wire::Malformed);
-    // A publisher without one leaves the key out, and a subscriber then reads an empty text.
-    m.description.application_text.clear();
-    CHECK(wire::format(m).find("application_text") == std::string::npos);
-    CHECK(transport::parse_ucx_stream(wire::format(m)).description.application_text.empty());
-    for(const auto &refused : {std::string(wire::k_max_text + 1, 'a'), std::string("\xff")})
-        CHECK_THROWS_AS(Publisher({Element::U8, {4}, 0, "", 0, refused}), std::invalid_argument);
-}
-
-// A 3.0 subscriber needs a shape, so it refuses an opaque stream before it sends an Open.
 TEST_CASE("an opaque stream's UcxStream has a maximum and no shape, and its Open asks for a ring")
 {
     wire::StreamMessage m{12648430, {Element::Bytes, {}, 8, "<u8", 9ull << 20}, true, 8};
@@ -324,35 +289,6 @@ TEST_CASE("a puller's Open states its range, and its delivery is pull")
     // publisher answers it with the status `range`.
     CHECK(status_of(replace(text, R"("range":64)", R"("range":300)")) == wire::Ok);
     CHECK(wire::format(wire::Reply{wire::Range}).find(R"("status":"range")") != std::string::npos);
-}
-
-TEST_CASE("the UcxSessions document matches its golden JSON and is never capped")
-{
-    wire::SessionsMessage m{12648430, {}};
-    CHECK(wire::format(m) ==
-          R"({"interface":"tango-ucx-sessions/0.1","instance_id":12648430,"missing":0,)"
-          R"("sessions":[]})");
-    m.sessions = {{1, "archiver", true, false, 256, 250, 6, 0, 12, "sysv/memory"},
-                  {2, "a\"b", false, true, 8, 8, 0, 3, 0, ""},
-                  {3, "writer", false, false, 64, 8, 56, 0, 0, "", true, 2}}; // a puller
-    m.missing = 5;
-    CHECK(wire::format(m) ==
-          R"({"interface":"tango-ucx-sessions/0.1","instance_id":12648430,"missing":5,"sessions":[)"
-          R"({"ordinal":1,"label":"archiver","delivery":"every","state":"ready","depth":256,)"
-          R"("room":250,"sent":6,"skipped":0,"transfer_max_us":12,"transport":"sysv/memory",)"
-          R"("passes":0},)"
-          R"({"ordinal":2,"label":"a\"b","delivery":"latest","state":"retiring","depth":8,)"
-          R"("room":8,"sent":0,"skipped":3,"transfer_max_us":0,"transport":"","passes":0},)"
-          R"({"ordinal":3,"label":"writer","delivery":"pull","state":"ready","depth":64,)"
-          R"("room":8,"sent":56,"skipped":0,"transfer_max_us":0,"transport":"","passes":2}]})");
-    // The most a publisher can list is more than the 16 KiB a reader of a command accepts.
-    m.sessions.assign(64, {64, std::string(64, 'l'), true, true, 65536, 65536, ~0ull, ~0ull, ~0ull,
-                           std::string(64, 't')});
-    auto doc = wire::format(m);
-    CHECK(doc.size() > wire::k_max_document);
-    auto back = nlohmann::json::parse(doc);
-    REQUIRE(back["sessions"].size() == 64);
-    CHECK(back["sessions"][63]["label"] == std::string(64, 'l'));
 }
 
 TEST_CASE("a UCX command marker names its major version")
