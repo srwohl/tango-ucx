@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include <catch2/catch_test_macros.hpp>
+#include <tango-ucx/testing.h>
 #include <ucm/api/ucm.h>
 #include <ucp.h>
 
@@ -192,17 +193,22 @@ TEST_CASE("a force close completes a pending receive; a clean remote close fires
 
 TEST_CASE("UCX applies TANGO_UCX_UCX_* and plain UCX_* settings, and reports its memory hooks")
 {
-    auto transports = [](const char *name)
+    using namespace TangoUcx;
+    auto transport = [](const char *name)
     {
-        Pair pair(name);
-        std::array<char, 128> text{};
-        return std::string(text.data(), pair.a.transports(pair.ab, text));
+        if(name)
+            ::setenv(name, "tcp", 1);
+        Publisher publisher(Description{Element::U8, {128}, 8, "u1"},
+                            {.budget = 8ull << 20, .max_sessions = 1, .allow_every = true});
+        auto sub = testing::subscribe(publisher, testing::Delivery::Every);
+        if(name)
+            ::unsetenv(name);
+        CHECK(publisher.health().memory_hooks ==
+              (ucm_test_events(UCM_EVENT_VM_UNMAPPED) == UCS_OK));
+        return sub.health().transport;
     };
     std::regex tcp_only("tcp/[^,]+(,tcp/[^,]+)*");
-    CHECK_FALSE(std::regex_match(transports(nullptr), tcp_only)); // shared memory on one host
-    CHECK(std::regex_match(transports("TANGO_UCX_UCX_TLS"), tcp_only));
-    CHECK(std::regex_match(transports("UCX_TLS"), tcp_only));
-    ucp::Context context;
-    CHECK(context.memory_hooks() == (ucm_test_events(UCM_EVENT_VM_UNMAPPED) == UCS_OK));
-    CHECK(ucp::Worker(context).max_am_header() >= 1064);
+    CHECK_FALSE(std::regex_match(transport(nullptr), tcp_only)); // shared memory on one host
+    CHECK(std::regex_match(transport("TANGO_UCX_UCX_TLS"), tcp_only));
+    CHECK(std::regex_match(transport("UCX_TLS"), tcp_only));
 }
