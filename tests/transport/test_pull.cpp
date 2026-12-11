@@ -278,6 +278,13 @@ TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the
         tls = "^cma";
 #endif
     ::setenv("TANGO_UCX_UCX_TLS", tls.c_str(), 1);
+    struct Unset
+    {
+        ~Unset()
+        {
+            ::unsetenv("TANGO_UCX_UCX_TLS");
+        }
+    } unset; // the setting ends with the case
     test::Forked child;
     if(child.pid == 0)
     {

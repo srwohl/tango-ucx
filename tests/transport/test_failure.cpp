@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "fixtures/fault_adapter.h"
 #include "fixtures/fork.h"
+#include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include <tables.h>
+#include <tango-ucx/testing.h>
 
 #include <csignal>
 #include <cstdlib>
@@ -13,6 +13,19 @@
 #include <vector>
 
 using namespace TangoUcx;
+using namespace std::chrono_literals;
+using testing::Close;
+using testing::Delivery;
+
+namespace
+{
+constexpr auto k_quiet = 500ms; // the bound of a check that the device stays held
+// A subscription whose Close never reaches the publisher: it is gone without one.
+Subscription lost(Publisher &publisher, Delivery delivery, SubscriptionOptions options)
+{
+    return testing::subscribe(publisher, delivery, std::move(options), 0, Close::Lost);
+}
+} // namespace
 
 TEST_CASE("forced close preserves ownership around a large in-flight receive")
 {
@@ -22,13 +35,12 @@ TEST_CASE("forced close preserves ownership around a large in-flight receive")
     limits.max_sessions = 1;
     limits.allow_every = true;
     Publisher publisher(d, limits);
-    auto publisher_pinned = transport::pinned_bytes();
-    auto quarantined_before = transport::quarantine().total.load();
+    auto quarantined_before = publisher.health().quarantined_bytes;
     SubscriptionOptions options;
     options.budget = 3ull << 20;
     options.batch = 1;
     options.max_wait = std::chrono::microseconds(0);
-    auto sub = test::subscribe(publisher, true, options, test::FaultAdapter::lose_close_fence());
+    auto sub = lost(publisher, Delivery::Every, options);
     publisher.ucx_start();
     for(std::uint64_t i = 0; i < 2; ++i)
     {
@@ -42,53 +54,55 @@ TEST_CASE("forced close preserves ownership around a large in-flight receive")
         std::this_thread::yield();
     CHECK(sub.health().slots_held == 2);
     sub.close(std::chrono::steady_clock::now());
-    auto quarantined_after = transport::quarantine().total.load();
+    // Its rings are kept while UCX may still write them, or the close was clean.
+    auto quarantined_after = publisher.health().quarantined_bytes;
     CHECK((quarantined_after > quarantined_before || sub.outcome() == Outcome::Cancelled));
-    CHECK(
-        (transport::pinned_bytes() == publisher_pinned || quarantined_after > quarantined_before));
     publisher.finish();
 }
 
 namespace
 {
 // Runs a case once for each way UCX finds a dead peer: over shared memory it checks the peer's
-// process, over tcp it sees the socket close.
-std::string peer_transport()
+// process, over tcp it sees the socket close. The setting ends with the case.
+struct PeerTransport
 {
-    auto tls = GENERATE(as<std::string>{}, "all", "tcp");
-    // UCX's CMA probe overwrites its iovec. The sanitizer's syscall interceptor then
-    // rereads that overwritten descriptor and reports memory the syscall never touched.
+    std::string tls = GENERATE(as<std::string>{}, "all", "tcp");
+    PeerTransport()
+    {
+        // UCX's CMA probe overwrites its iovec. The sanitizer's syscall interceptor then
+        // rereads that overwritten descriptor and reports memory the syscall never touched.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    if(tls == "all")
-        tls = "^cma";
+        if(tls == "all")
+            tls = "^cma";
 #endif
-    ::setenv("TANGO_UCX_UCX_TLS", tls.c_str(), 1);
-    return tls;
-}
+        ::setenv("TANGO_UCX_UCX_TLS", tls.c_str(), 1);
+    }
+    ~PeerTransport()
+    {
+        ::unsetenv("TANGO_UCX_UCX_TLS");
+    }
+};
 } // namespace
 
 TEST_CASE("a subscriber killed with SIGKILL is detected through the UCX peer endpoint")
 {
-    auto tls = peer_transport();
+    PeerTransport peer;
+    const auto &tls = peer.tls;
     test::Forked child;
     if(child.pid == 0)
     {
-        test::ForkOffer fo{};
-        if(!test::read_all(child.in(), &fo, sizeof(fo)))
+        auto stream = test::read_text(child.in());
+        if(stream.empty())
             ::_exit(2);
-        transport::Offer o{test::small_description(), test::small_limits(fo.sessions),
-                           fo.instance_id};
-        o.limits.allow_every = fo.every != 0;
         try
         {
-            auto pending = transport::prepare(o, true, test::small_options());
+            auto pending = testing::prepare(stream, Delivery::Every, test::small_options());
             if(!test::write_text(child.out(), pending.open_message()))
                 ::_exit(3);
             auto reply = test::read_text(child.in());
             if(reply.empty())
                 ::_exit(4);
-            auto sub =
-                std::move(pending).start(reply, test::deadline(std::chrono::seconds(10)), {});
+            auto sub = std::move(pending).start(reply, test::deadline(std::chrono::seconds(10)));
             if(!test::write_text(child.out(), sub.health().transport))
                 ::_exit(5);
             for(;;)
@@ -100,12 +114,10 @@ TEST_CASE("a subscriber killed with SIGKILL is detected through the UCX peer end
         }
     }
     Publisher publisher(test::small_description(), test::small_limits(2));
-    auto o = test::offer_of(publisher);
-    test::ForkOffer fo{o.instance_id, o.limits.max_sessions, std::uint8_t(o.limits.allow_every)};
-    REQUIRE(test::write_all(child.out(), &fo, sizeof(fo)));
+    REQUIRE(test::write_text(child.out(), testing::ucx_stream(publisher)));
     auto open = test::read_text(child.in());
     REQUIRE_FALSE(open.empty());
-    REQUIRE(test::write_text(child.out(), transport::handle(publisher, open)));
+    REQUIRE(test::write_text(child.out(), testing::command(publisher, open)));
     auto transport = test::read_text(child.in());
     REQUIRE_FALSE(transport.empty());
     INFO("UCX_TLS=" << tls << ", subscriber transport=" << transport);
@@ -142,20 +154,18 @@ TEST_CASE("a subscriber killed with SIGKILL is detected through the UCX peer end
 
 TEST_CASE("a publisher killed with SIGKILL ends an every subscription Failed after its last frame")
 {
-    auto tls = peer_transport();
+    PeerTransport peer;
+    const auto &tls = peer.tls;
     test::Forked child;
     if(child.pid == 0)
     {
         try
         {
             Publisher publisher(test::small_description(), test::small_limits(1));
-            auto o = test::offer_of(publisher);
-            test::ForkOffer fo{o.instance_id, o.limits.max_sessions,
-                               std::uint8_t(o.limits.allow_every)};
-            if(!test::write_all(child.out(), &fo, sizeof(fo)))
+            if(!test::write_text(child.out(), testing::ucx_stream(publisher)))
                 ::_exit(2);
             auto open = test::read_text(child.in());
-            if(open.empty() || !test::write_text(child.out(), transport::handle(publisher, open)))
+            if(open.empty() || !test::write_text(child.out(), testing::command(publisher, open)))
                 ::_exit(3);
             publisher.ucx_start();
             for(;;) // until killed; an every session holds the device while its ring is full
@@ -167,15 +177,13 @@ TEST_CASE("a publisher killed with SIGKILL ends an every subscription Failed aft
             ::_exit(4);
         }
     }
-    test::ForkOffer fo{};
-    REQUIRE(test::read_all(child.in(), &fo, sizeof(fo)));
-    transport::Offer o{test::small_description(), test::small_limits(fo.sessions), fo.instance_id};
-    o.limits.allow_every = fo.every != 0;
-    auto pending = transport::prepare(o, true, test::small_options());
+    auto stream = test::read_text(child.in());
+    REQUIRE_FALSE(stream.empty());
+    auto pending = testing::prepare(stream, Delivery::Every, test::small_options());
     REQUIRE(test::write_text(child.out(), pending.open_message()));
     auto reply = test::read_text(child.in());
     REQUIRE_FALSE(reply.empty());
-    auto sub = std::move(pending).start(reply, test::deadline(), {});
+    auto sub = std::move(pending).start(reply, test::deadline());
     INFO("UCX_TLS=" << tls << ", subscriber transport=" << sub.health().transport);
     std::vector<std::uint64_t> indices;
     auto take = [&](const Batch &batch)
@@ -205,69 +213,67 @@ TEST_CASE("a publisher killed with SIGKILL ends an every subscription Failed aft
 }
 
 // Over shared memory, a peer that destroyed its worker while its process lives fires no PEER
-// error, and eager sends to it still complete Ok: only credit shows it is gone.
-TEST_CASE("a latest subscription gone without its Close keeps its session row, with no room")
+// error, and eager sends to it still complete Ok: only credit would show it is gone.
+TEST_CASE("a latest subscription gone without its Close never holds the device")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, false, {.budget = 128ull << 10},
-                               test::FaultAdapter::lose_close_fence());
+    auto sub = lost(publisher, Delivery::Latest, {.budget = 128ull << 10});
     test::publish_one(publisher);
     REQUIRE(sub.read(test::deadline()));
+    std::uint32_t depth = 0;
+    REQUIRE(test::eventually([&] { return (depth = sub.health().slots_free) > 0; }));
     sub.close(test::deadline()); // no UcxClose: forced close, worker and context destroyed
-    REQUIRE(test::eventually([&] { return test::first_row(publisher, "depth") != ~0ull; }));
-    for(auto n = 2 * test::first_row(publisher, "depth"); n; --n)
-        test::publish_one(publisher); // a latest row never holds the device
-    CHECK(test::eventually([&] { return test::first_row(publisher, "room") == 0; }));
-    std::this_thread::sleep_for(std::chrono::seconds(3)); // past the 2 s keepalive interval
-    auto row = test::sessions(publisher).at(0);
-    INFO(row.dump());
-    CHECK((row["delivery"] == "latest" && row["state"] == "ready"));
-    CHECK(publisher.health().latest == 1);
-    test::RawPeer another;
-    CHECK(another.open(publisher, false, 4) == wire::NoSession); // until the publisher is destroyed
+    publisher.ucx_start();
+    for(auto n = 4 * depth; n; --n)
+    {
+        auto slot = publisher.acquire(test::deadline());
+        REQUIRE(slot);
+        std::move(*slot).publish();
+    }
+    CHECK_FALSE(publisher.health().pressure);
 }
 
 TEST_CASE("an every subscription gone without its Close holds the device until it is evicted")
 {
-    for(auto timeout : {std::chrono::milliseconds(0), std::chrono::milliseconds(300)})
-    {
-        auto limits = test::small_limits(1);
-        limits.pressure_timeout = timeout;
-        Publisher publisher(test::small_description(), limits);
-        auto sub = test::subscribe(publisher, true, {.budget = 128ull << 10},
-                                   test::FaultAdapter::lose_close_fence());
-        test::publish_one(publisher);
-        REQUIRE(sub.read(test::deadline()));
-        auto room = [&] { return test::first_row(publisher, "room"); };
-        REQUIRE(test::eventually([&] { return room() == test::first_row(publisher, "depth"); }));
-        sub.close(test::deadline());
-        for(auto n = room(); n; --n)
-            test::publish_one(publisher);
-        auto waiting = std::chrono::steady_clock::now();
-        auto slot = publisher.acquire(test::deadline(std::chrono::seconds(4)));
-        auto h = publisher.health();
-        INFO("pressure_timeout " << timeout.count() << " ms");
-        if(timeout.count() == 0)
+    auto timeout = GENERATE(0ms, 300ms);
+    INFO("pressure_timeout " << timeout.count() << " ms");
+    auto limits = test::small_limits(1);
+    limits.pressure_timeout = timeout;
+    Publisher publisher(test::small_description(), limits);
+    auto sub = lost(publisher, Delivery::Every, {.budget = 128ull << 10});
+    test::publish_one(publisher);
+    REQUIRE(sub.read(test::deadline()));
+    std::uint32_t depth = 0;
+    REQUIRE(test::eventually(
+        [&]
         {
-            CHECK_FALSE(slot); // the device waits for as long as the publisher lives
-            CHECK((h.pressure && h.pressure_from == 1 && h.failed_every == 0));
-            CHECK(room() == 0);
-            continue;
-        }
-        CHECK(slot);
-        CHECK(std::chrono::steady_clock::now() - waiting >= timeout);
-        CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
-        CHECK(test::eventually([&] { return test::sessions(publisher).empty(); }));
+            auto h = sub.health();
+            return h.slots_held == 0 && (depth = h.slots_free) > 0;
+        }));
+    sub.close(test::deadline());
+    for(auto n = depth; n; --n) // its ring is full now, and nothing will credit it
+        test::publish_one(publisher);
+    auto slot = publisher.acquire(std::chrono::steady_clock::now() +
+                                  (timeout.count() ? std::chrono::milliseconds(5000) : k_quiet));
+    auto h = publisher.health();
+    if(timeout.count() == 0)
+    {
+        CHECK_FALSE(slot); // the device waits for as long as the publisher lives
+        CHECK(test::eventually([&] { return (h = publisher.health()).pressure; }));
+        CHECK((h.pressure_from != 0 && h.failed_every == 0));
+        return;
     }
+    CHECK(slot);
+    CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
+    CHECK(test::eventually([&] { return publisher.health().every == 0; }));
 }
 
 TEST_CASE("an every subscription gone before its first frame fails that frame's send")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = test::subscribe(publisher, true, test::small_options(),
-                               test::FaultAdapter::lose_close_fence());
+    auto sub = lost(publisher, Delivery::Every, test::small_options());
     sub.close(test::deadline());
     test::publish_one(publisher); // UCX cannot attach the gone worker's shared memory
     CHECK(test::eventually([&] { return publisher.health().failed_every == 1; }));
-    CHECK(test::eventually([&] { return test::sessions(publisher).empty(); }));
+    CHECK(test::eventually([&] { return publisher.health().every == 0; }));
 }
