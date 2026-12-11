@@ -931,6 +931,7 @@ PendingSubscription prepare(const Offer &o, bool every, SubscriptionOptions opti
 
 namespace TangoUcx
 {
+Subscription::Subscription() = default;
 Subscription::Subscription(std::unique_ptr<transport::Sub> s) : s_(std::move(s)) {}
 Subscription::Subscription(Subscription &&) noexcept = default;
 Subscription &Subscription::operator=(Subscription &&other) noexcept

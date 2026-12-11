@@ -289,7 +289,7 @@ class GpuView
 class Subscription
 {
   public:
-    Subscription() = default;
+    Subscription(); // out of line: the transport's Sub is incomplete here
     Subscription(Subscription &&) noexcept;
     Subscription &operator=(Subscription &&) noexcept;
     Subscription(const Subscription &) = delete;
