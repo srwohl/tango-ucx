@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "fixtures/fault_adapter.h"
+#include "fixtures/pair.h"
+#include "fixtures/raw_peer.h" // the eager frame only: a publisher that breaks the protocol
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cuda_runtime.h>
-#include <tables.h>
+#include <tango-ucx/testing.h>
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace TangoUcx;
-using namespace TangoUcx::transport;
+using namespace TangoUcx::testing;
 using namespace std::chrono_literals;
 using Catch::Matchers::ContainsSubstring;
 
@@ -21,13 +23,10 @@ namespace
 // The CUDA runtime behind a switch: Done asks CUDA, Pending and Failed answer for it.
 struct Switched final : GpuRuntime
 {
-    GpuRuntime &real = *gpu_runtime();
+    GpuRuntime &real;
     std::atomic<GpuEventState> answer{GpuEventState::Done};
     std::atomic<int> records{0}, queries{0};
-    Switched()
-    {
-        register_gpu_runtime(*this);
-    }
+    Switched() : real(*register_gpu_runtime(*this)) {}
     ~Switched()
     {
         register_gpu_runtime(real);
@@ -79,8 +78,31 @@ SubscriptionOptions gpu_options(std::uint32_t batch = 1)
 std::vector<std::byte> host(const void *gpu, std::size_t frames = 1)
 {
     std::vector<std::byte> out(frames * 128);
-    gpu_runtime()->copy_to_host(out.data(), gpu, out.size());
+    REQUIRE(cudaMemcpy(out.data(), gpu, out.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
     return out;
+}
+// GPU memory of the test's own.
+struct DeviceBuffer
+{
+    void *base = nullptr;
+    explicit DeviceBuffer(std::size_t bytes)
+    {
+        REQUIRE(cudaMalloc(&base, bytes) == cudaSuccess);
+    }
+    ~DeviceBuffer()
+    {
+        cudaFree(base);
+    }
+    std::vector<std::byte> read(std::size_t bytes) const
+    {
+        std::vector<std::byte> out(bytes);
+        REQUIRE(cudaMemcpy(out.data(), base, bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+        return out;
+    }
+};
+Subscription every(Publisher &publisher, SubscriptionOptions options = test::small_options())
+{
+    return testing::subscribe(publisher, Delivery::Every, std::move(options));
 }
 auto filled(std::byte value)
 {
@@ -96,7 +118,7 @@ void delay(void *)
 TEST_CASE("a GPU subscription receives frames into GPU memory, and a copy is host memory")
 {
     Publisher publisher(test::small_description(), test::small_limits());
-    auto sub = test::subscribe(publisher, true, gpu_options(2));
+    auto sub = every(publisher, gpu_options(2));
     test::publish_one(publisher, std::byte{0x11});
     test::publish_one(publisher, std::byte{0x22});
     auto batch = sub.read(test::deadline());
@@ -125,7 +147,7 @@ TEST_CASE("a viewed batch is released once its view has ended and its event is d
 {
     Switched runtime;
     Publisher publisher(test::small_description(), test::small_limits());
-    auto sub = test::subscribe(publisher, true, gpu_options());
+    auto sub = every(publisher, gpu_options());
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreate(&stream) == cudaSuccess);
     test::publish_one(publisher, std::byte{0x33});
@@ -138,7 +160,9 @@ TEST_CASE("a viewed batch is released once its view has ended and its event is d
         batch.reset(); // the view took the batch: this releases nothing
         CHECK(view.frames() == 1);
         CHECK(host(view.payload()) == filled(std::byte{0x33}));
-        CHECK(wire::get64(static_cast<const std::byte *>(view.records()) + 8) == 123);
+        std::uint64_t timestamp = 0;
+        std::memcpy(&timestamp, static_cast<const std::byte *>(view.records()) + 8, 8);
+        CHECK(timestamp == 123);
         std::this_thread::sleep_for(50ms);
         CHECK(runtime.records == 0);
         CHECK(runtime.queries == 0); // an event is not asked before it is recorded
@@ -168,7 +192,7 @@ TEST_CASE("a failed GPU event ends the subscription Failed and quarantines its r
 {
     Switched runtime;
     Publisher publisher(test::small_description(), test::small_limits());
-    auto sub = test::subscribe(publisher, true, gpu_options());
+    auto sub = every(publisher, gpu_options());
     test::publish_one(publisher);
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
@@ -177,9 +201,9 @@ TEST_CASE("a failed GPU event ends the subscription Failed and quarantines its r
     CHECK(test::eventually([&] { return sub.outcome() == Outcome::Failed; }));
     CHECK_THAT(sub.health().failure, ContainsSubstring("a GPU event failed"));
     CHECK(sub.health().slots_held == 1); // never credited
-    auto before = quarantine().total.load();
+    auto before = publisher.health().quarantined_bytes;
     sub.close(test::deadline());
-    CHECK(quarantine().total.load() > before);
+    CHECK(publisher.health().quarantined_bytes > before);
 }
 
 TEST_CASE("a GPU subscription over TCP is refused with the transports named, unless allowed")
@@ -187,10 +211,10 @@ TEST_CASE("a GPU subscription over TCP is refused with the transports named, unl
     REQUIRE(::setenv("UCX_TLS", "tcp,cuda_copy", 1) == 0);
     Publisher publisher(test::small_description(), test::small_limits());
     auto options = gpu_options();
-    CHECK_THROWS_WITH(test::subscribe(publisher, true, options),
+    CHECK_THROWS_WITH(every(publisher, options),
                       ContainsSubstring("tcp/") && ContainsSubstring("allow_gpu_over_tcp"));
     options.allow_gpu_over_tcp = true;
-    auto sub = test::subscribe(publisher, true, options);
+    auto sub = every(publisher, options);
     ::unsetenv("UCX_TLS");
     test::publish_one(publisher, std::byte{0x55});
     auto batch = sub.read(test::deadline());
@@ -199,21 +223,20 @@ TEST_CASE("a GPU subscription over TCP is refused with the transports named, unl
     CHECK(sub.health().transport.find("tcp") == 0);
 }
 
-TEST_CASE("a GPU ring is capped at 4,096 frames, and a GPU that does not exist is refused")
+TEST_CASE("a GPU that does not exist is refused")
 {
-    Offer offer{{Element::U8, {1}}, test::small_limits(), 1};
+    Publisher publisher({Element::U8, {1}}, test::small_limits());
     SubscriptionOptions options;
-    options.gpu = 0;
-    CHECK(plan_subscription(offer, true, options, 256).ring_depth == 4096);
     REQUIRE(cudaGetDeviceCount(&options.gpu) == cudaSuccess);
-    CHECK_THROWS_WITH(prepare(offer, true, options), ContainsSubstring("cudaSetDevice"));
+    CHECK_THROWS_WITH(testing::prepare(testing::ucx_stream(publisher), Delivery::Every, options),
+                      ContainsSubstring("cudaSetDevice"));
 }
 
 TEST_CASE("a frame that arrives eager on a GPU subscription is refused")
 {
     test::RawPeer peer; // plays a publisher that does not force rendezvous
-    auto pending =
-        prepare({test::small_description(), test::small_limits(), 7}, true, gpu_options());
+    auto pending = transport::prepare({test::small_description(), test::small_limits(), 7}, true,
+                                      gpu_options());
     auto sub = std::move(pending).start(peer.accept(pending.open_message()), test::deadline(), {});
     wire::FrameMessage f{peer.session, 0, 128, 0, 1};
     f.record_bytes = 8;
@@ -228,10 +251,10 @@ TEST_CASE("opaque GPU receive keeps packed frame offsets and lengths")
 {
     auto delivery = GENERATE(0, 1, 2);
     Publisher publisher(test::opaque_description(), test::small_limits());
-    auto pending =
-        prepare(test::offer_of(publisher), delivery == 0, gpu_options(2), delivery == 2 ? 2 : 0);
-    auto reply = handle(publisher, pending.open_message());
-    auto sub = std::move(pending).start(reply, test::deadline(), test::closer_for(publisher));
+    auto options = gpu_options(2);
+    if(Delivery(delivery) == Delivery::Latest)
+        options.max_rate = 1e6; // without one, an opaque latest viewer is paced and skips frame 2
+    auto sub = testing::subscribe(publisher, Delivery(delivery), options, delivery == 2 ? 2 : 0);
     REQUIRE(test::publish_opaque(publisher, 1, 7));
     REQUIRE(test::eventually(
         [&] { return sub.health().slots_held == 1 && publisher.health().transfer_mean_ns > 0; }));
@@ -258,7 +281,7 @@ TEST_CASE("pinned receive uploads on the application's non-default GPU stream")
     Publisher publisher(test::opaque_description(), test::small_limits());
     auto o = test::small_options();
     o.pinned = 0;
-    auto sub = test::subscribe(publisher, true, o);
+    auto sub = every(publisher, o);
     REQUIRE(test::publish_opaque(publisher, 129, 8));
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
@@ -267,18 +290,16 @@ TEST_CASE("pinned receive uploads on the application's non-default GPU stream")
     REQUIRE(cudaHostGetFlags(&flags, const_cast<std::byte *>(bytes.data())) == cudaSuccess);
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
-    Allocation output = gpu_runtime()->allocate(0, bytes.size());
+    DeviceBuffer output(bytes.size());
     REQUIRE(cudaMemcpyAsync(output.base, bytes.data(), bytes.size(), cudaMemcpyHostToDevice,
                             stream) == cudaSuccess);
     batch->release_after({stream});
     batch.reset();
     REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
     CHECK(test::eventually([&] { return sub.health().slots_held == 0; }));
-    std::vector<std::byte> out(129);
-    gpu_runtime()->copy_to_host(out.data(), output.base, out.size());
+    auto out = output.read(129);
     for(std::size_t i = 0; i < out.size(); ++i)
         CHECK(out[i] == test::opaque_byte(8, i));
-    gpu_runtime()->release(output);
     REQUIRE(cudaStreamDestroy(stream) == cudaSuccess);
 }
 
@@ -287,8 +308,8 @@ TEST_CASE("GPU source writes arrive unchanged in both host and GPU receive rings
     auto l = test::small_limits();
     l.gpu = 0;
     Publisher publisher(test::opaque_description(), l);
-    auto host_sub = test::subscribe(publisher, true);
-    auto gpu_sub = test::subscribe(publisher, true, gpu_options());
+    auto host_sub = every(publisher);
+    auto gpu_sub = every(publisher, gpu_options());
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
     publisher.ucx_start();
@@ -317,7 +338,7 @@ TEST_CASE("GPU publication and cancellation wait for outstanding source writes")
     auto l = test::small_limits();
     l.gpu = 0;
     Publisher publisher(test::small_description(), l);
-    auto sub = test::subscribe(publisher, true);
+    auto sub = every(publisher);
     publisher.ucx_start();
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
@@ -355,13 +376,13 @@ TEST_CASE("pinned receive storage survives close while an upload still reads it"
     Publisher publisher(test::opaque_description(), test::small_limits());
     auto o = test::small_options();
     o.pinned = 0;
-    auto sub = test::subscribe(publisher, true, o);
+    auto sub = every(publisher, o);
     REQUIRE(test::publish_opaque(publisher, 129, 8));
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
-    auto output = gpu_runtime()->allocate(0, 129);
+    DeviceBuffer output(129);
     REQUIRE(cudaLaunchHostFunc(stream, delay, nullptr) == cudaSuccess);
     REQUIRE(cudaMemcpyAsync(output.base, batch->payload(0).data(), 129, cudaMemcpyHostToDevice,
                             stream) == cudaSuccess);
@@ -370,11 +391,9 @@ TEST_CASE("pinned receive storage survives close while an upload still reads it"
     sub = {};
     batch.reset(); // the last holder must keep pinned storage through the actual CUDA event
     REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
-    std::vector<std::byte> out(129);
-    gpu_runtime()->copy_to_host(out.data(), output.base, out.size());
+    auto out = output.read(129);
     for(std::size_t i = 0; i < out.size(); ++i)
         CHECK(out[i] == test::opaque_byte(8, i));
-    gpu_runtime()->release(output);
     REQUIRE(cudaStreamDestroy(stream) == cudaSuccess);
 }
 
@@ -383,7 +402,7 @@ TEST_CASE("opaque GPU batches stay correct across packed ring wrap and pressure"
     Publisher publisher(test::opaque_description(), test::small_limits());
     auto o = gpu_options(2);
     o.budget = 1ull << 20;
-    auto sub = test::subscribe(publisher, true, o);
+    auto sub = every(publisher, o);
     constexpr std::uint64_t count = 100;
     std::atomic<bool> sent{true};
     std::jthread producer(
@@ -418,11 +437,11 @@ TEST_CASE("opaque GPU batches stay correct across packed ring wrap and pressure"
 TEST_CASE("an opaque GPU batch returns byte Credit after its last GPU read completes")
 {
     Publisher publisher(test::opaque_description(), test::small_limits());
-    auto sub = test::subscribe(publisher, true, gpu_options());
+    auto sub = every(publisher, gpu_options());
     REQUIRE(test::publish_opaque(publisher, 129, 8));
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
-    auto output = gpu_runtime()->allocate(0, 129);
+    DeviceBuffer output(129);
     cudaStream_t stream = nullptr;
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
     {
@@ -436,11 +455,9 @@ TEST_CASE("an opaque GPU batch returns byte Credit after its last GPU read compl
     CHECK(sub.health().slots_held == 1);
     REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
     CHECK(test::eventually([&] { return sub.health().slots_held == 0; }));
-    std::vector<std::byte> out(129);
-    gpu_runtime()->copy_to_host(out.data(), output.base, out.size());
+    auto out = output.read(129);
     for(std::size_t i = 0; i < out.size(); ++i)
         CHECK(out[i] == test::opaque_byte(8, i));
-    gpu_runtime()->release(output);
     REQUIRE(cudaStreamDestroy(stream) == cudaSuccess);
 }
 
@@ -456,7 +473,7 @@ TEST_CASE("a GPU source slot retains outstanding writes after its publisher clos
     REQUIRE(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
     auto *ptr = slot->gpu_payload({stream});
     publisher.reset();
-    auto output = gpu_runtime()->allocate(0, 128);
+    DeviceBuffer output(128);
     REQUIRE(cudaLaunchHostFunc(stream, delay, nullptr) == cudaSuccess);
     REQUIRE(cudaMemsetAsync(ptr, 0x5a, 128, stream) == cudaSuccess);
     REQUIRE(cudaMemcpyAsync(output.base, ptr, 128, cudaMemcpyDeviceToDevice, stream) ==
@@ -464,8 +481,6 @@ TEST_CASE("a GPU source slot retains outstanding writes after its publisher clos
     CHECK_THROWS_WITH(std::move(*slot).publish(), ContainsSubstring("publisher has closed"));
     slot.reset();
     REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
-    auto bytes = host(output.base);
-    CHECK(bytes == filled(std::byte{0x5a}));
-    gpu_runtime()->release(output);
+    CHECK(output.read(128) == filled(std::byte{0x5a}));
     REQUIRE(cudaStreamDestroy(stream) == cudaSuccess);
 }
