@@ -70,7 +70,7 @@ struct FakePublisher
         wire::Request r;
         REQUIRE(wire::parse(pending.open_message(), r) == wire::Ok);
         ring = r.open->ring_bytes;
-        auto reply = peer.accept(pending);
+        auto reply = peer.accept(pending.open_message());
         sub = std::move(pending).start(reply, test::deadline(), {});
     }
     // The frame its sequence makes, with the position in the packed ring that its header states.
@@ -808,7 +808,8 @@ TEST_CASE("an opaque stream's plans: a log and copies for latest sessions at the
     CHECK((p.sizes.opaque && p.sizes.frame_bytes == 9ull << 20));
     CHECK(lent.source_bytes == lent.slot_count * (9ull << 20)); // a lent ring keeps its buffers
     CHECK(p.copy_count == 2);
-    CHECK((p.source_bytes == p.log_bytes + 2 * (9ull << 20) && p.source_bytes >= lent.source_bytes));
+    CHECK(
+        (p.source_bytes == p.log_bytes + 2 * (9ull << 20) && p.source_bytes >= lent.source_bytes));
     CHECK(p.slot_count == 1024); // records for frames much smaller than the maximum
     CHECK((p.charge <= 64ull << 20 && p.charge > (64ull << 20) - (1 << 20)));
     // Against fixed slots, which a lent ring keeps: as many frames of the maximum less the copies,

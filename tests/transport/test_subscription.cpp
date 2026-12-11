@@ -3,8 +3,10 @@
 #include "fixtures/fault_adapter.h"
 #include <catch2/catch_test_macros.hpp>
 #include <tables.h>
+#include <tango-ucx/testing.h>
 
 #include <atomic>
+#include <poll.h>
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
@@ -20,7 +22,7 @@ struct FakePublisher
     {
         auto pending = transport::prepare({test::small_description(), test::small_limits(), 7},
                                           true, test::small_options());
-        auto reply = peer.accept(pending);
+        auto reply = peer.accept(pending.open_message());
         sub = std::move(pending).start(reply, test::deadline(), {});
     }
     void frame(std::uint64_t sequence, std::uint64_t session_offset = 0)
@@ -317,4 +319,77 @@ TEST_CASE("a publisher that is assigned over closes as a destroyed one does")
     CHECK_FALSE(sub.read(test::deadline()));
     CHECK(sub.outcome() == Outcome::Failed);
     CHECK(sub.health().failure == "the publisher closed");
+}
+
+namespace
+{
+bool readable(int fd, std::chrono::milliseconds wait = 0ms)
+{
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, int(wait.count())) == 1;
+}
+} // namespace
+
+TEST_CASE("a subscription's fd is readable while it holds a batch or an outcome")
+{
+    Publisher publisher(test::small_description(), test::small_limits(2));
+    auto watched = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    auto late = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    CHECK_FALSE(readable(watched.fd()));
+    test::publish_one(publisher);
+    CHECK(readable(watched.fd(), 5000ms));
+    REQUIRE(watched.read(test::deadline()));
+    CHECK_FALSE(readable(watched.fd()));
+    publisher.finish();
+    CHECK(readable(watched.fd(), 5000ms)); // the outcome, for a caller that polls
+    // What was queued before the first fd() counts.
+    REQUIRE(test::eventually([&] { return late.health().frames == 1; }));
+    CHECK(readable(late.fd()));
+}
+
+TEST_CASE("a deadline that has passed still gives what is queued, and never waits")
+{
+    Publisher publisher(test::small_description(), test::small_limits(1));
+    auto sub = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    auto past = std::chrono::steady_clock::now() - 1s;
+    auto quick = [](auto call)
+    {
+        auto start = std::chrono::steady_clock::now();
+        auto got = call();
+        CHECK(std::chrono::steady_clock::now() - start < 1s);
+        return got;
+    };
+    publisher.ucx_start();
+    std::optional<Slot> slot;
+    REQUIRE(test::eventually(
+        [&] { return (slot = quick([&] { return publisher.acquire(past); })).has_value(); }));
+    std::move(*slot).publish();
+    REQUIRE(test::eventually([&] { return sub.health().frames == 1; }));
+    CHECK(quick([&] { return sub.read(past); }));
+    CHECK_FALSE(quick([&] { return sub.read(past); }));
+}
+
+// A Credit counts frames from the oldest, so a batch released out of order frees no room.
+TEST_CASE("the device waits while the oldest batch is held, whatever order the others go in")
+{
+    constexpr auto quiet = 200ms; // the bound of the negative check
+    Publisher publisher(test::small_description(), test::small_limits(1));
+    auto options = test::small_options();
+    options.budget = 128ull << 10; // a small ring
+    auto sub = testing::subscribe(publisher, testing::Delivery::Every, options);
+    publisher.ucx_start();
+    std::vector<Batch> held;
+    while(auto slot = publisher.acquire(std::chrono::steady_clock::now() + quiet))
+    {
+        std::move(*slot).publish();
+        auto batch = sub.read(test::deadline());
+        REQUIRE(batch);
+        held.push_back(std::move(*batch));
+    }
+    REQUIRE(held.size() >= 3);
+    CHECK(test::eventually([&] { return publisher.health().pressure; }));
+    held.erase(held.begin() + 1, held.end());
+    CHECK_FALSE(publisher.acquire(std::chrono::steady_clock::now() + quiet));
+    held.clear();
+    CHECK(publisher.acquire(test::deadline()));
 }

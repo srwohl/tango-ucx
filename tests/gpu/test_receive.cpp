@@ -214,7 +214,7 @@ TEST_CASE("a frame that arrives eager on a GPU subscription is refused")
     test::RawPeer peer; // plays a publisher that does not force rendezvous
     auto pending =
         prepare({test::small_description(), test::small_limits(), 7}, true, gpu_options());
-    auto sub = std::move(pending).start(peer.accept(pending), test::deadline(), {});
+    auto sub = std::move(pending).start(peer.accept(pending.open_message()), test::deadline(), {});
     wire::FrameMessage f{peer.session, 0, 128, 0, 1};
     f.record_bytes = 8;
     std::array<std::byte, 48> header;

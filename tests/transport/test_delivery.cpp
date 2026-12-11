@@ -55,6 +55,7 @@ struct Reader
 Subscription open(Publisher &publisher, bool every, std::uint32_t range)
 {
     auto options = test::small_options();
+    options.budget = 128ull << 10; // a ring of a few dozen rows, which the longer runs wrap
     if(range)
         options.batch = k_batch;
     auto pending = transport::prepare(test::offer_of(publisher), every, options, range);
@@ -71,7 +72,7 @@ TEST_CASE("every, latest and pull keep their promises when they share an instanc
     int everies = pick(0, 2), latests = pick(0, 2), pullers = pick(0, 3);
     if(everies + latests + pullers == 0)
         everies = 1;
-    int frames = pick(1, 64), cancels = pick(0, 6);
+    int frames = pick(1, 160), cancels = pick(0, 6);
     INFO("seed " << seed << ": " << everies << " every, " << latests << " latest, " << pullers
                  << " pullers, " << frames << " frames, " << cancels << " cancelled slots");
 
