@@ -104,6 +104,15 @@ class Device : public TANGO_BASE_CLASS
                 publisher->finish();
             });
     }
+    // The start fence: starts once `every` every sessions are ready, then publishes as start
+    // does; false when none started within `wait`.
+    bool start_when(std::uint32_t every, Tango::DevLong n, std::chrono::milliseconds wait)
+    {
+        if(!publisher->ucx_start(every, std::chrono::steady_clock::now() + wait))
+            return false;
+        start(n);
+        return true;
+    }
     // Ends this publisher instance and makes an opaque one: the maximum frame size, then
     // the application fields' size and dtype.
     void opaque(const Tango::DevVarLongStringArray &a)
@@ -205,6 +214,17 @@ class DeviceClass : public Tango::DeviceClass
                                                c.extract(in, n);
                                                d.start(n);
                                                return c.insert();
+                                           }));
+        // Every sessions to wait for, frames, and the wait in milliseconds.
+        command_list.push_back(new Command("StartWhen", Tango::DEVVAR_LONGARRAY, Tango::DEV_BOOLEAN,
+                                           [](Command &c, Device &d, const CORBA::Any &in)
+                                           {
+                                               const Tango::DevVarLongArray *a = nullptr;
+                                               c.extract(in, a);
+                                               Tango::DevBoolean started =
+                                                   d.start_when(std::uint32_t((*a)[0]), (*a)[1],
+                                                                std::chrono::milliseconds((*a)[2]));
+                                               return c.insert(started);
                                            }));
         command_list.push_back(new Command("Opaque", Tango::DEVVAR_LONGSTRINGARRAY, Tango::DEV_VOID,
                                            [](Command &c, Device &d, const CORBA::Any &in)

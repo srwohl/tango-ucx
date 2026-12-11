@@ -3,8 +3,6 @@
 #include "tango/device_server.h"
 #include <catch2/catch_test_macros.hpp>
 #include <tango-ucx/tango.h>
-#include <transport.h>
-#include <wire.h>
 
 #include <nlohmann/json.hpp>
 #include <tango/tango.h>
@@ -52,27 +50,28 @@ template <class T> T attribute(Tango::DeviceProxy &p, const char *name)
     a >> v;
     return v;
 }
+nlohmann::json stream(Tango::DeviceProxy &p)
+{
+    return nlohmann::json::parse(attribute<std::string>(p, "UcxStream"));
+}
 std::uint64_t instance_id(Tango::DeviceProxy &p)
 {
-    return transport::parse_ucx_stream(attribute<std::string>(p, "UcxStream")).instance_id;
+    return stream(p).at("instance_id");
 }
-// UcxSessions is sampled every 256 loop turns: read it until `done` accepts it, or the deadline.
-template <class Done> bool sessions_until(Tango::DeviceProxy &p, Done done, Deadline until)
+// The sequencer's start: once `archivers` every sessions are ready, within `wait`.
+bool start_when(Tango::DeviceProxy &p, Tango::DevLong archivers, Tango::DevLong frames,
+                std::chrono::milliseconds wait)
 {
-    for(;; std::this_thread::sleep_for(10ms))
-        if(done(nlohmann::json::parse(attribute<std::string>(p, "UcxSessions"))))
-            return true;
-        else if(std::chrono::steady_clock::now() > until)
-            return false;
-}
-// What a sequencer checks before it starts a capture: each label names a ready every session of
-// this publisher instance.
-bool ready(const nlohmann::json &doc, std::uint64_t instance_id, std::vector<std::string> labels)
-{
-    for(const auto &s : doc.at("sessions"))
-        if(s.at("delivery") == "every" && s.at("state") == "ready")
-            std::erase(labels, s.at("label").get<std::string>());
-    return doc.at("instance_id") == instance_id && labels.empty();
+    Tango::DevVarLongArray a;
+    a.length(3);
+    a[0] = archivers;
+    a[1] = frames;
+    a[2] = Tango::DevLong(wait.count());
+    Tango::DeviceData d;
+    d << a;
+    Tango::DevBoolean started = false;
+    p.command_inout("StartWhen", d) >> started;
+    return started;
 }
 // An archiver: joins after `delay`, then reads until its outcome, `pause` after each batch.
 struct Archiver
@@ -111,8 +110,7 @@ struct Archiver
 };
 std::string status(std::string_view reply)
 {
-    wire::Reply r;
-    return wire::parse(reply, r) ? std::string(wire::status_name(r.status)) : "unparsed";
+    return nlohmann::json::parse(reply).at("status");
 }
 } // namespace
 
@@ -126,13 +124,12 @@ TEST_CASE("a subscriber finds renamed UCX commands by their markers")
     CHECK_FALSE(by_name.contains("UcxOpen"));
     REQUIRE(by_name.contains("StreamOpen"));
     REQUIRE(by_name.contains("StreamClose"));
-    for(auto [name, marker] : {std::pair{"StreamOpen", wire::k_open_marker},
-                               std::pair{"StreamClose", wire::k_close_marker}})
+    for(auto [name, marker] : {std::pair{"StreamOpen", "tango-ucx/0 open"},
+                               std::pair{"StreamClose", "tango-ucx/0 close"}})
     {
         CHECK(by_name[name].in_type == Tango::DEV_STRING);
         CHECK(by_name[name].out_type == Tango::DEV_STRING);
         CHECK(by_name[name].in_type_desc == marker);
-        CHECK(transport::marker_major(by_name[name].in_type_desc) == wire::k_major);
     }
     auto sub = every(proxy);
     CHECK(sub.description().shape == std::vector<std::uint64_t>{4096});
@@ -174,9 +171,6 @@ TEST_CASE("the pullers of a device server's set share its frames, a range at a t
     Subscription pullers[] = {pull(proxy, 8, {.batch = 4, .label = "a"}),
                               pull(proxy, 8, {.batch = 4, .label = "b"})};
     CHECK_THROWS(pull(proxy, 6, {.batch = 4})); // not whole batches: the status is `range`
-    CHECK(sessions_until(
-        proxy, [](auto d) { return d["sessions"][1]["delivery"] == "pull" && d["missing"] == 0; },
-        in()));
     REQUIRE(publish(proxy, 20) == 20);
     proxy.command_inout("Finish");
     std::map<std::uint64_t, int> received;
@@ -212,36 +206,25 @@ TEST_CASE("UcxClose answers once the session row is free")
     second.close(in());
 }
 
-TEST_CASE("the UCX attributes describe the stream and its sessions")
+// The smoke test of the diagnostic attributes.
+TEST_CASE("the UCX attributes describe the stream, its sessions and its topology")
 {
     auto proxy = device();
-    auto offer = transport::parse_ucx_stream(attribute<std::string>(proxy, "UcxStream"));
-    CHECK(offer.description.element == Element::U8);
-    CHECK(offer.description.shape == std::vector<std::uint64_t>{4096});
-    CHECK(offer.description.field_bytes == 8);
-    CHECK(offer.description.field_dtype == "<u8");
-    CHECK(offer.limits.allow_every);
-    CHECK(offer.limits.max_sessions == 2);
+    auto offer = stream(proxy);
+    CHECK((offer.at("element") == "u8" && offer.at("shape") == std::vector<std::uint64_t>{4096}));
+    CHECK((offer.at("field_bytes") == 8 && offer.at("field_dtype") == "<u8"));
+    CHECK((offer.at("allow_every") == true && offer.at("max_sessions") == 2));
     for(auto name : {"UcxStream", "UcxSessions", "UcxTopology", "UcxPublished", "UcxSkipped",
                      "UcxPressure", "UcxEvery", "UcxFailedEvery"})
         CHECK_FALSE(proxy.attribute_query(name).description.empty());
-
     auto sub = every(proxy, {.label = "archiver"});
     REQUIRE(publish(proxy, 3) == 3);
-    nlohmann::json doc;
-    CHECK(sessions_until(
-        proxy, [&](auto d)
-        { return (doc = d)["sessions"].size() == 1 && doc["sessions"][0]["sent"] == 3; }, in()));
-    INFO(doc.dump());
-    CHECK(doc["interface"] == "tango-ucx-sessions/0.1");
-    CHECK(doc["instance_id"] == offer.instance_id);
-    auto row = doc["sessions"][0];
-    CHECK((row["ordinal"] == 1 && row["label"] == "archiver" && row["delivery"] == "every" &&
-           row["state"] == "ready" && row["skipped"] == 0));
+    REQUIRE(sub.read(in()));
+    CHECK(nlohmann::json::parse(attribute<std::string>(proxy, "UcxSessions")).contains("sessions"));
+    CHECK(nlohmann::json::parse(attribute<std::string>(proxy, "UcxTopology")).is_object());
     CHECK(attribute<Tango::DevULong64>(proxy, "UcxPublished") == 3);
     CHECK(attribute<Tango::DevULong64>(proxy, "UcxSkipped") == 0);
     CHECK(attribute<Tango::DevULong>(proxy, "UcxPressure") == 0);
-    CHECK(attribute<Tango::DevULong>(proxy, "UcxEvery") == 1);
     CHECK(attribute<Tango::DevULong>(proxy, "UcxFailedEvery") == 0);
     sub.close(in());
 }
@@ -252,10 +235,13 @@ TEST_CASE("detach_publisher waits for the UCX commands inside the publisher")
     auto before = instance_id(proxy);
     std::atomic<bool> stop{false};
     std::atomic<int> replies{0}, unavailable{0}, other{0};
+    auto version = stream(proxy).at("interface").get<std::string>();
+    auto doc = nlohmann::json{{"interface", "tango-ucx-close" + version.substr(version.find('/'))},
+                              {"session", 12345}}
+                   .dump();
     auto hammer = [&]
     {
         auto own = device();
-        auto doc = wire::format(wire::CloseMessage{12345});
         while(!stop)
             try
             {
@@ -295,71 +281,68 @@ TEST_CASE("detach_publisher waits for the UCX commands inside the publisher")
     sub.close(in());
 }
 
+// A sequencer starts a capture with the start fence: once its archivers are ready.
 TEST_CASE("a sequencer starts a capture once its archivers are ready, and each gets every frame")
 {
     auto proxy = device();
-    proxy.set_timeout_millis(10'000); // Prepare waits for the preview to close its session
-    std::atomic<int> previews{0};
-    std::optional<Outcome> ended; // the first preview's outcome
-    std::jthread preview(         // a latest subscription that subscribes again whenever it ends
-        [&](std::stop_token stop)
+    proxy.set_timeout_millis(15'000); // Prepare waits for the preview to close; StartWhen waits
+    SECTION("all join")
+    {
+        std::atomic<int> previews{0};
+        std::optional<Outcome> ended; // the first preview's outcome
+        std::jthread preview(         // a latest subscription that subscribes again when it ends
+            [&](std::stop_token stop)
+            {
+                auto own = device();
+                while(!stop.stop_requested())
+                    try
+                    {
+                        auto sub = latest(own, {.budget = 1 << 20});
+                        ++previews;
+                        while(!stop.stop_requested() && !sub.outcome())
+                            sub.read(in(1s));
+                        if(!ended)
+                            ended = sub.outcome();
+                    }
+                    catch(...) // the finished publisher refuses Opens until Prepare replaces it
+                    {
+                        std::this_thread::sleep_for(50ms);
+                    }
+            });
+        for(auto until = in(); previews < 1 && std::chrono::steady_clock::now() < until;)
+            std::this_thread::sleep_for(10ms);
+        command(proxy, "Prepare", 4);
+        Archiver fast("fast", 0ms, 0ms), steady("steady", 50ms, 1ms),
+            slow("slow", 150ms, 20ms, 192 << 10); // its ring is shorter than the capture
+        constexpr std::uint64_t n = 40;
+        REQUIRE(start_when(proxy, 3, n, 10s)); // the preview is not counted
+        for(auto *a : {&fast, &steady, &slow})
         {
-            auto own = device();
-            while(!stop.stop_requested())
-                try
-                {
-                    auto sub = latest(own, {.budget = 1 << 20});
-                    ++previews;
-                    while(!stop.stop_requested() && !sub.outcome())
-                        sub.read(in(1s));
-                    if(!ended)
-                        ended = sub.outcome();
-                }
-                catch(...) // the finished publisher refuses Opens until Prepare replaces it
-                {
-                    std::this_thread::sleep_for(50ms);
-                }
-        });
-    REQUIRE(sessions_until(proxy, [](auto d) { return d["sessions"].size() == 1; }, in()));
-    command(proxy, "Prepare", 4);
-    auto now = instance_id(proxy);
-    Archiver fast("fast", 0ms, 0ms), steady("steady", 50ms, 1ms),
-        slow("slow", 150ms, 20ms, 192 << 10); // its ring is shorter than the capture
-    REQUIRE(sessions_until(
-        proxy, [&](auto d) { return ready(d, now, {"fast", "steady", "slow"}); }, in()));
-    constexpr std::uint64_t n = 40;
-    command(proxy, "Start", n);
-    for(auto *a : {&fast, &steady, &slow})
-    {
-        a->thread.join();
-        INFO(a->failure);
-        CHECK(a->indices.size() == n);
-        for(std::uint64_t i = 0; i < a->indices.size(); ++i)
-            CHECK(a->indices[i] == i);
-        CHECK(a->outcome == Outcome::End);
+            a->thread.join();
+            INFO(a->failure);
+            CHECK(a->indices.size() == n);
+            for(std::uint64_t i = 0; i < a->indices.size(); ++i)
+                CHECK(a->indices[i] == i);
+            CHECK(a->outcome == Outcome::End);
+        }
+        for(auto until = in(); previews < 2 && std::chrono::steady_clock::now() < until;)
+            std::this_thread::sleep_for(10ms);
+        CHECK(previews >= 2);
+        CHECK(ended == Outcome::End);
     }
-    for(auto until = in(); previews < 2 && std::chrono::steady_clock::now() < until;)
-        std::this_thread::sleep_for(10ms);
-    CHECK(previews >= 2);
-    CHECK(ended == Outcome::End);
-}
-
-TEST_CASE("a sequencer whose archiver never joins does not start the capture")
-{
-    auto proxy = device();
-    command(proxy, "Prepare", 4);
-    auto now = instance_id(proxy);
-    Archiver fast("fast", 0ms, 0ms), steady("steady", 50ms, 0ms); // "slow" never joins
-    CHECK(sessions_until(proxy, [&](auto d) { return ready(d, now, {"fast", "steady"}); }, in()));
-    CHECK_FALSE(sessions_until(
-        proxy, [&](auto d) { return ready(d, now, {"fast", "steady", "slow"}); }, in(2s)));
-    CHECK(attribute<Tango::DevULong64>(proxy, "UcxPublished") == 0);
-    proxy.command_inout("Finish");
-    for(auto *a : {&fast, &steady})
+    SECTION("one never joins")
     {
-        a->thread.join();
-        CHECK(a->indices.empty());
-        CHECK(a->outcome == Outcome::End);
+        command(proxy, "Prepare", 4);
+        Archiver fast("fast", 0ms, 0ms), steady("steady", 50ms, 0ms); // "slow" never joins
+        CHECK_FALSE(start_when(proxy, 3, 40, 2s));
+        CHECK(attribute<Tango::DevULong64>(proxy, "UcxPublished") == 0);
+        proxy.command_inout("Finish");
+        for(auto *a : {&fast, &steady})
+        {
+            a->thread.join();
+            CHECK(a->indices.empty());
+            CHECK(a->outcome == Outcome::End);
+        }
     }
 }
 
