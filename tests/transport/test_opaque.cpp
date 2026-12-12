@@ -536,3 +536,32 @@ TEST_CASE("several producers, random lengths, slots of the maximum and of the le
     INFO("the latest subscriber took " << latest_frames << " of " << frames);
     CHECK(latest_frames > 0);
 }
+
+// An every session that reads nothing holds the tail of an opaque series in the log, and with it
+// the begin of the next.
+TEST_CASE("begin evicts an every session still owed frames, at its deadline or under "
+          "pressure_timeout while it waits")
+{
+    bool by_timeout = GENERATE(false, true);
+    INFO((by_timeout ? "pressure_timeout" : "begin's deadline"));
+    auto l = limits();
+    if(by_timeout)
+        l.pressure_timeout = 300ms;
+    Publisher publisher(test::opaque_description(), l);
+    auto sub = join(publisher, Delivery::Every, options(1ull << 20)); // a ring of about 16 frames
+    for(std::uint64_t i = 0; i < 40; ++i)
+        REQUIRE(test::publish_opaque(publisher, 60'000, i));
+    publisher.finish();
+    auto started = std::chrono::steady_clock::now();
+    publisher.begin(test::opaque_description(),
+                    by_timeout ? test::deadline(30s) : started + 300ms);
+    auto waited = std::chrono::steady_clock::now() - started;
+    CHECK(waited >= 250ms); // it waited for the session
+    CHECK(waited < 5s);
+    std::uint64_t received = 0;
+    while(auto batch = sub.read(soon()))
+        received += batch->frames();
+    CHECK(received < 40);
+    CHECK(sub.outcome() == Outcome::Failed);
+    CHECK_THAT(sub.health().failure, Catch::Matchers::ContainsSubstring("evicted"));
+}
