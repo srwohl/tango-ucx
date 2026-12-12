@@ -119,11 +119,12 @@ void Follow::work()
             return; // stopping
         watch(*joined->s_);
         {
+            // Signalled under the lock, so a next that takes the session clears it after.
             std::lock_guard l(m);
             ahead = std::move(joined);
+            ready.signal();
         }
         cv.notify_all(); // a next that waits
-        ready.signal();
     }
 }
 int Follow::fd(Sub &current)

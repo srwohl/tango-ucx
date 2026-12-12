@@ -147,6 +147,27 @@ TEST_CASE("a following subscription moves to the next series with next, for each
     CHECK(std::to_integer<int>(batch->payload(0)[0]) == 2);
 }
 
+TEST_CASE("an every subscription's fd is not readable after a next that waited for the series "
+          "joined ahead")
+{
+    Publisher publisher(test::small_description(), test::small_limits(2));
+    auto options = test::small_options();
+    options.follow = true;
+    auto sub = testing::subscribe(publisher, options);
+    int fd = sub.fd();
+    for(int series = 2; series <= 20; ++series)
+    {
+        publisher.finish();
+        std::optional<Outcome> outcome;
+        CHECK(read_to_outcome(sub, outcome).empty());
+        auto moved = std::async(std::launch::async, [&] { return sub.next(test::deadline()); });
+        publisher.begin(test::small_description(), test::deadline());
+        REQUIRE(moved.get());
+        CHECK(sub.instance_number() == std::uint64_t(series));
+        CHECK_FALSE(readable(fd)); // nothing waits: no batch, no End, no series ahead
+    }
+}
+
 TEST_CASE("closed sessions keep none of their peers' shared memory mapped across instances")
 {
     Publisher publisher(test::small_limits());
