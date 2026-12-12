@@ -37,6 +37,10 @@ class DeviceServer
     {
         return device_;
     }
+    pid_t pid() const
+    {
+        return pid_;
+    }
     // Returns once the server at `port` is ready.
     explicit DeviceServer(int port)
     {

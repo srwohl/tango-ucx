@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "tango/device_server.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <tango-ucx/tango.h>
 
 #include <nlohmann/json.hpp>
@@ -463,4 +464,49 @@ TEST_CASE("a following subscription to a device without UCX commands throws at o
     CHECK_THROWS_AS(subscribe(plain, {.follow = true, .budget = 1 << 20}, in()),
                     std::runtime_error);
     CHECK(std::chrono::steady_clock::now() - started < 2s);
+}
+
+// A device server that hangs while a following subscription reads it: SIGSTOP leaves its socket
+// open, so a Tango call waits for the proxy's timeout. Hidden: it fails today and takes about
+// 75 s; docs/roadmap.md's known edges give the numbers. Run it with test_tango "[.hang]".
+TEST_CASE("close and next of a following subscription keep their deadlines while the device "
+          "server hangs",
+          "[.hang]")
+{
+    auto timeout = GENERATE(3'000, 10'000);
+    auto delivery = GENERATE(Delivery::Every, Delivery::Pull);
+    auto follow = GENERATE(true, false);
+    test::DeviceServer server(test::DeviceServer::free_port());
+    Tango::DeviceProxy proxy(server.device());
+    proxy.set_timeout_millis(timeout);
+    SubscriptionOptions options{.delivery = delivery, .follow = follow, .budget = 1 << 20};
+    if(delivery == Delivery::Pull)
+        options.range = 4, options.batch = 4;
+    auto sub = subscribe(proxy, options, in());
+    proxy.command_inout("Finish"); // the series ends: an every subscription reads UcxStream now
+    std::optional<Outcome> outcome;
+    read_all(sub, outcome);
+    REQUIRE(outcome);
+    std::this_thread::sleep_for(50ms);
+    ::kill(server.pid(), SIGSTOP);
+    std::this_thread::sleep_for(50ms); // an every subscription's read is under way
+    using clock = std::chrono::steady_clock;
+    auto ms = [](auto d)
+    { return std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
+    std::int64_t next_ms = -1;
+    if(delivery == Delivery::Pull && follow)
+    {
+        auto started = clock::now();
+        CHECK_FALSE(sub.next(started + 200ms));
+        next_ms = ms(clock::now() - started);
+    }
+    auto started = clock::now();
+    sub.close(started + 200ms);
+    auto close_ms = ms(clock::now() - started);
+    ::kill(server.pid(), SIGCONT);
+    WARN((delivery == Delivery::Every ? "every" : "pull")
+         << (follow ? " following" : "") << ", proxy timeout " << timeout << " ms: next " << next_ms
+         << " ms, close " << close_ms << " ms");
+    CHECK(next_ms < 1000);
+    CHECK(close_ms < 1000);
 }
