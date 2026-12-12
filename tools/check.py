@@ -166,12 +166,16 @@ def glossary_terms() -> tuple[set[tuple[str, ...]], list[tuple[tuple[str, ...], 
     return terms, avoid
 
 
+# testing.h is installed for tests and benchmarks, outside the compatibility promise.
+NOT_PUBLIC = {"testing.h"}
+
+
 def public_header_text() -> str:
     paths = sorted((ROOT / "include/tango-ucx").rglob("*"))
     return "\n".join(
         path.read_text(encoding="utf-8")
         for path in paths
-        if path.is_file() and path.suffix in CPP_SUFFIXES
+        if path.is_file() and path.suffix in CPP_SUFFIXES and path.name not in NOT_PUBLIC
     )
 
 
