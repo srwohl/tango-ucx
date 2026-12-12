@@ -220,7 +220,7 @@ TEST_CASE("finish or begin wakes every acquire that waits with no deadline, and 
     REQUIRE(second.waits());
     std::jthread next;
     if(begin)
-        next = std::jthread([&] { publisher.begin(description); });
+        next = std::jthread([&] { publisher.begin(description, test::deadline()); });
     else
         publisher.finish();
     CHECK(first.returned_empty());

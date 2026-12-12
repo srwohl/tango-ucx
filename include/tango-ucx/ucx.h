@@ -181,9 +181,12 @@ class Publisher
     Publisher &operator=(const Publisher &) = delete;
     ~Publisher();
     // Finishes the active instance, waits until nothing of it is still being sent, and makes a
-    // new one. The earlier instance closes its sessions meanwhile, after their End. A refused
-    // description throws and leaves the active instance as it was.
-    void begin(Description);
+    // new one. An every session or a puller still owed frames holds it, as it holds acquire, and
+    // pressure_timeout evicts it; at the deadline the sessions still owed are evicted and begin
+    // goes on. A latest session never holds it. The earlier instance closes its sessions
+    // meanwhile, after their End. A refused description throws and leaves the active instance
+    // as it was.
+    void begin(Description, Deadline);
     void ucx_start(); // slots are granted from here on; every and pull join before it
     // The start fence: waits until at least `every` every sessions and pullers are ready, then
     // starts. False at the deadline, or when the instance finishes first, without starting.

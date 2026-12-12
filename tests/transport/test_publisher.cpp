@@ -319,7 +319,7 @@ TEST_CASE("a lent ring is empty once its instance finishes, and the next begin l
     CHECK_FALSE(publisher.lent_ring().empty());
     publisher.finish();
     CHECK(publisher.lent_ring().empty());
-    publisher.begin(test::small_description());
+    publisher.begin(test::small_description(), test::deadline());
     CHECK_FALSE(publisher.lent_ring().empty());
 }
 

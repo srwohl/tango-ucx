@@ -150,7 +150,7 @@ bool Engine::busy() const
     return std::ranges::any_of(active->rows, &PubRow::in_use);
 }
 // Validated on the caller's thread, so a refused description leaves the active instance alone.
-void Engine::begin(Description description)
+void Engine::begin(Description description, Deadline deadline)
 {
     if(description.max_payload_bytes) // a maximum payload size makes this an opaque stream
         description.element = Element::Bytes;
@@ -159,6 +159,7 @@ void Engine::begin(Description description)
     auto request = std::make_shared<BeginRequest>();
     request->plan = plan_publisher(description, limits, request_bytes, max_header);
     request->description = std::move(description);
+    request->deadline_ns = deadline_ns(deadline);
     auto done = request->done.get_future();
     std::lock_guard serial(begin_serial);
     // A device thread waiting in acquire returns at once. An instance its device did not finish
@@ -179,9 +180,16 @@ void Engine::begin(Description description)
     poke();
     done.get();
 }
+std::int64_t Engine::begin_deadline_ns()
+{
+    std::lock_guard lock(begin_lock);
+    return begin_request ? begin_request->deadline_ns : 0;
+}
 // Finishes the active instance, waits until it is quiet and moves it to the draining ones, then
-// makes the requested instance. One that is still not quiet after k_close_ns may still be read
-// by a send: it takes the arena with it, and the new instance gets another.
+// makes the requested instance. The wait is pressure, so pressure_timeout evicts a session that
+// holds it, and at begin's deadline the sessions still owed are evicted. An instance that is
+// still not quiet then may still be read by a send: it takes the arena with it, and the new
+// instance gets another.
 bool Engine::begin_pass(std::int64_t now)
 {
     if(!making && !begin_posted.load())
@@ -193,11 +201,12 @@ bool Engine::begin_pass(std::int64_t now)
             UCX_TRACE(Phase, active->instance_id, 2);
             active->wake_device();
         }
-        if(!begin_since_ns)
-            begin_since_ns = now;
+        active->begin_waits = true;
         bool quiet = active->quiet();
-        if(!quiet && now - begin_since_ns <= k_close_ns)
+        if(!quiet && now < begin_deadline_ns())
             return false;
+        if(!quiet)
+            active->evict_owed();
         if(limits.gpu < 0 && (!quiet || active->quarantined))
         {
             UCX_TRACE(ArenaKept, std::uint64_t(arena.base()), active->instance_id);
@@ -209,7 +218,6 @@ bool Engine::begin_pass(std::int64_t now)
         // Other threads still see it, finished, until the next instance replaces it: UcxStream
         // and Health keep answering while the next is made.
     }
-    begin_since_ns = 0;
     if(!making)
     {
         {

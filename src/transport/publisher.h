@@ -597,6 +597,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     std::int64_t last_topology_ns = 0;
     bool quarantined = false;
     bool source_failed = false;
+    bool begin_waits = false; // a begin waits for this finished instance: its wait is pressure
     std::shared_ptr<Pub> self_keep;
 
     Pub(std::shared_ptr<Engine>, Description, PublisherPlan);
@@ -642,6 +643,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     wire::StreamMessage stream_message() const; // on any thread: only fixed fields
     bool done() const;                          // Ended, and every session closed
     void retire_all();
+    void evict_owed(); // at begin's deadline: the sessions still owed frames or their End
     void count_holding();
     void release_memory() noexcept; // what is registered with UCX
     void open(ControlEntry &);
@@ -729,6 +731,7 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     {
         Description description;
         PublisherPlan plan;
+        std::int64_t deadline_ns = 0; // when the sessions still owed by the earlier are evicted
         std::promise<void> done;
     };
     std::mutex begin_serial; // one begin at a time
@@ -740,8 +743,7 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     // The progress loop's own.
     std::shared_ptr<Pub> active;
     std::vector<std::shared_ptr<Pub>> draining;
-    std::uint64_t instances = 0; // made so far: the next one's number is one more
-    std::int64_t begin_since_ns = 0;
+    std::uint64_t instances = 0;          // made so far: the next one's number is one more
     std::shared_ptr<BeginRequest> making; // taken, waiting for its arena
     std::future<void> prefaulting;        // faulting in a new arena's pages
     bool quarantined = false;
@@ -753,7 +755,7 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     ~Engine(); // wherever the last reference goes, which may be the loop (stop())
     void start();
     void stop();
-    void begin(Description);
+    void begin(Description, Deadline);
     // On any thread.
     void poke(); // another thread made work for the loop
     std::shared_ptr<Pub> instance() const;
@@ -763,6 +765,7 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     void setup();
     void shutdown();
     bool begin_pass(std::int64_t);
+    std::int64_t begin_deadline_ns();
     void make_instance(BeginRequest &);
     bool control_pass();
     bool busy() const;
@@ -779,10 +782,5 @@ inline constexpr std::int64_t k_timer_ns = 1'000'000LL;
 // The longest wait of a loop with no instance that has work: a poke, a control request or a
 // worker event ends it sooner.
 inline constexpr std::int64_t k_idle_ns = 100'000'000LL;
-inline std::int64_t now_ns()
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
+
 } // namespace TangoUcx::transport

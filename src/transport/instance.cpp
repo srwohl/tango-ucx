@@ -161,6 +161,12 @@ bool Pub::done() const
 {
     return phase.load() == Phase::Ended && std::ranges::none_of(rows, &PubRow::in_use);
 }
+void Pub::evict_owed()
+{
+    for(auto row_index : device_holders())
+        if(rows[row_index].end != EndNotice::Sent)
+            retire(row_index, RetireCause::Evicted);
+}
 void Pub::retire_all()
 {
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
@@ -879,9 +885,13 @@ bool Pub::retire_pass(std::int64_t now)
 // The row the device is waiting for, if it is waiting: it has taken every grant, or the log has
 // no room for a frame of the maximum, and the last grant pass stopped at this row although a slot
 // was free, or the next frame to route waits for it. That is the pressure Health reports.
-// An idle device has a grant to take, and after finish() the device waits for no grant.
+// An idle device has a grant to take, and after finish() the device waits for no grant. A begin
+// that waits for a finished instance waits as acquire does: for the row the next frame to route
+// waits for.
 std::optional<std::uint32_t> Pub::pressure_row() const
 {
+    if(begin_waits && phase.load() != Phase::Started)
+        return route_blocked;
     if(phase.load() != Phase::Started || (!grants.empty() && !log.full(plan.sizes.frame_bytes)))
         return {};
     return blocked ? blocked : route_blocked;

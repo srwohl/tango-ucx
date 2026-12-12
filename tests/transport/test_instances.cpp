@@ -53,7 +53,7 @@ TEST_CASE("a publisher made with limits only has no instance until begin")
     CHECK_THROWS_AS(publisher.description(), std::logic_error);
     CHECK_THROWS_AS(testing::ucx_stream(publisher), std::runtime_error);
     CHECK(publisher.health().frames == 0);
-    publisher.begin(test::small_description());
+    publisher.begin(test::small_description(), test::deadline());
     CHECK(publisher.description().shape == test::small_description().shape);
     auto subscription = every(publisher);
     test::publish_one(publisher, std::byte{0x11});
@@ -76,7 +76,7 @@ TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, 
         test::publish_one(publisher);
 
     // The earlier subscriber has read none of them yet: begin still lets it receive all three.
-    publisher.begin(test::small_description());
+    publisher.begin(test::small_description(), test::deadline());
     CHECK(instance_id(publisher) != first_id);
     CHECK(publisher.health().frames == 0);
     CHECK_FALSE(publisher.health().started);
@@ -96,7 +96,7 @@ TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, 
     CHECK(outcome == Outcome::End);
 
     // A run its device stops early is cancelled, and the first finish wins.
-    publisher.begin(test::small_description());
+    publisher.begin(test::small_description(), test::deadline());
     auto stopped = every(publisher);
     test::publish_one(publisher);
     publisher.finish(Outcome::Cancelled);
@@ -110,7 +110,7 @@ TEST_CASE("closed sessions keep none of their peers' shared memory mapped across
     Publisher publisher(test::small_limits());
     auto run = [&]
     {
-        publisher.begin(test::small_description());
+        publisher.begin(test::small_description(), test::deadline());
         auto subscription = every(publisher);
         test::publish_one(publisher);
         test::publish_one(publisher);
@@ -131,10 +131,11 @@ TEST_CASE("a refused description leaves the active instance as it was")
 {
     Publisher publisher(test::small_description(), test::small_limits());
     auto id = instance_id(publisher);
-    CHECK_THROWS_AS(publisher.begin({Element::U8, {}, 0, {}}), std::invalid_argument);
+    CHECK_THROWS_AS(publisher.begin({Element::U8, {}, 0, {}}, test::deadline()),
+                    std::invalid_argument);
     auto text = test::small_description();
     text.application_text = std::string(4096, 'x');
-    CHECK_THROWS_AS(publisher.begin(text), std::invalid_argument);
+    CHECK_THROWS_AS(publisher.begin(text, test::deadline()), std::invalid_argument);
     CHECK(instance_id(publisher) == id);
     auto subscription = every(publisher);
     test::publish_one(publisher);
@@ -149,8 +150,8 @@ TEST_CASE("begin waits for a slot the device still holds, and returns once it is
     auto slot = publisher.acquire(test::deadline());
     REQUIRE(slot);
     auto started = std::chrono::steady_clock::now();
-    auto begun =
-        std::async(std::launch::async, [&] { publisher.begin(test::small_description()); });
+    auto begun = std::async(std::launch::async,
+                            [&] { publisher.begin(test::small_description(), test::deadline()); });
     CHECK(begun.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
     slot.reset(); // cancelled
     begun.get();

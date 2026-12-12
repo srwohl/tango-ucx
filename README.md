@@ -110,9 +110,10 @@ The public C++ interfaces are [ucx.h](include/tango-ucx/ucx.h) and
 2. Construct a `Publisher` with `PublisherLimits` when the device is created, and
    `attach_publisher()` it to the device. Set `allow_every` if every delivery or pull is
    needed. The publisher keeps its UCX resources for the life of the device.
-3. For each acquisition, call `begin(description)`. This starts a new publisher instance,
-   with a new instance ID and frame indices from 0. A `begin` finishes the previous instance,
-   which closes its sessions after their End. `Publisher(description, limits)` constructs and
+3. For each acquisition, call `begin(description, deadline)`. This starts a new publisher
+   instance, with a new instance ID and frame indices from 0. A `begin` finishes the previous
+   instance, which closes its sessions after their End. It waits for the sessions still owed
+   frames, and at the deadline evicts them. `Publisher(description, limits)` constructs and
    begins in one step.
 4. Let subscriptions join, then call `ucx_start()` when acquisition starts. To wait for the
    every subscriptions and pullers first, call `ucx_start(count, deadline)`. It starts once

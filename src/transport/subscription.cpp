@@ -19,16 +19,6 @@ namespace
 constexpr std::int64_t k_end_grace_ns = 2'000'000'000LL, k_quarantine_ns = 1'000'000'000LL;
 // The longest the loop waits before another pass, and the longest while a GPU event is pending.
 constexpr std::int64_t k_wait_ns = 1'000'000LL, k_event_wait_ns = 100'000LL;
-std::int64_t now_ns()
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-std::int64_t deadline_ns(Deadline d)
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(d.time_since_epoch()).count();
-}
 std::string status_text(wire::Status s)
 {
     switch(s)

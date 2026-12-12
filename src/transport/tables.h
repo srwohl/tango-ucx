@@ -62,6 +62,17 @@ struct EventFd
     }
 };
 
+// The steady clock in nanoseconds, as the loops keep their times, and a deadline on it.
+inline std::int64_t now_ns()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+inline std::int64_t deadline_ns(Deadline d)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(d.time_since_epoch()).count();
+}
 // Deadline::max() is "no deadline", and so is anything near the clock's range limit: wait untimed.
 inline bool no_deadline(Deadline d)
 {

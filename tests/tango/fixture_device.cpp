@@ -87,7 +87,8 @@ class Device : public TANGO_BASE_CLASS
     void begin()
     {
         frames = {};
-        publisher->begin(description);
+        // Under the Tango client's timeout of 3 s.
+        publisher->begin(description, std::chrono::steady_clock::now() + std::chrono::seconds(2));
     }
     // Publishes n frames from a thread of the device, as fast as its sessions allow, then ends
     // the publisher instance.

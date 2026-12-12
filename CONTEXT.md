@@ -274,7 +274,9 @@ _Avoid_: interrupted
 The publisher ending an every subscription that has held pressure longer than the
 publisher allows (`PublisherLimits::pressure_timeout`). A timeout of zero never evicts. Of a
 set, it ends the puller the device waits for. That is the puller that holds the range or, when
-no puller has room for a range, the one longest without a frame.
+no puller has room for a range, the one longest without a frame. While `begin` waits for the
+last instance, a session still owed frames is pressure; at begin's deadline the sessions still
+owed are evicted whatever the timeout.
 _Avoid_: kick
 
 **Health**:

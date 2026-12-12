@@ -305,7 +305,7 @@ allocate its own.
 | First `begin` | It is allocated and registered by `Region::allocate`, which calls `ucp_mem_map`. A helper thread then faults its pages in |
 | `begin` with a ring that fits | It is reused as it is. There is no registration and no page fault |
 | `begin` with a larger ring | It is replaced by a larger one. A helper thread faults that one in (`prefault`, `Engine::prefaulting`). The loop keeps serving the draining instances meanwhile |
-| The previous instance is still sending 2 s after `begin` | That instance keeps the old arena (`Pub::kept_arena`) and releases it once it is done. The new instance gets a new arena |
+| The previous instance is still sending at `begin`'s deadline | That instance keeps the old arena (`Pub::kept_arena`) and releases it once it is done. The new instance gets a new arena |
 | An instance is quarantined | It keeps its arena until the process exits, because UCX may still read it |
 
 **Where it does not apply.** A GPU source ring (`PublisherLimits::gpu`) is GPU memory. Each
@@ -325,8 +325,9 @@ page instead.
 > - `Pub::engine` is declared first so that it is destroyed last. An instance must not
 >   outlive the worker its endpoints belong to.
 > - `self_keep` on both types keeps an object alive while the loop still runs it.
-> - The active instance may still not be quiet `k_close_ns` (2 s) after a `begin`. It then
->   takes the arena with it (`kept_arena`), and the next instance gets a new one.
+> - The active instance may still not be quiet at `begin`'s deadline. Its sessions still owed
+>   are evicted, it takes the arena with it (`kept_arena`), and the next instance gets a new
+>   one.
 >
 > A change to the member order can free memory that UCX still sends from. So can releasing
 > memory before `Pub::done`.

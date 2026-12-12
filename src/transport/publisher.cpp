@@ -105,7 +105,7 @@ Publisher::Publisher(PublisherLimits limits)
 // Constructed once the delegated constructor returns: a refused description stops the engine.
 Publisher::Publisher(Description description, PublisherLimits limits) : Publisher(std::move(limits))
 {
-    begin(std::move(description));
+    begin(std::move(description), Deadline::max()); // no earlier instance to wait for
 }
 Publisher::Publisher(Publisher &&) noexcept = default;
 Publisher &Publisher::operator=(Publisher &&other) noexcept
@@ -123,11 +123,11 @@ Publisher::~Publisher()
     if(p_)
         p_->stop();
 }
-void Publisher::begin(Description description)
+void Publisher::begin(Description description, Deadline deadline)
 {
     if(!p_)
         throw std::logic_error("moved publisher");
-    p_->begin(std::move(description));
+    p_->begin(std::move(description), deadline);
 }
 std::optional<Slot> Publisher::acquire(Deadline deadline)
 {
