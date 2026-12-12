@@ -76,6 +76,8 @@ struct SubscriptionOptions
     // is whole batches, no more than the receive ring holds, and the same for every puller of
     // the set.
     std::uint32_t range = 0;
+    // Go on from series to series of the device: Subscription::next moves to the next.
+    bool follow = false;
     std::uint64_t budget = 256ull << 20;
     std::uint32_t batch = 1;
     std::chrono::microseconds max_wait{10'000};
@@ -113,6 +115,7 @@ struct Health
     Topology topology; // sampled on the progress thread, at setup and once a second
 };
 class Publisher;
+class Subscription;
 class Batch;
 class GpuView;
 struct GpuStream;
@@ -122,10 +125,13 @@ struct Engine;
 struct Pub;
 struct Rings;
 struct Sub;
+struct Follow;
+struct Reopen;
 class PendingSubscription;
 std::string handle(Publisher &, std::string_view);
 std::string ucx_stream(const Publisher &);
 std::string ucx_sessions(const Publisher &);
+Subscription follow(Subscription, Reopen);
 // A GPU batch's one hold: when its last copy ends, the batch's event is recorded on the stream.
 std::shared_ptr<void> begin_gpu_view(const Batch &, GpuStream);
 const void *gpu_payload(const Batch &, std::size_t);
@@ -280,6 +286,8 @@ class GpuView
     std::shared_ptr<void> hold_; // ends before batch_, and records the batch's event
 };
 
+// A sequence of series of one device: one series, or with `follow` each series in turn. Read,
+// outcome, description, the instance and health are the current series'.
 class Subscription
 {
   public:
@@ -289,18 +297,27 @@ class Subscription
     Subscription(const Subscription &) = delete;
     Subscription &operator=(const Subscription &) = delete;
     ~Subscription();
+    // The current series' next batch. It never crosses into the next series.
     std::optional<Batch> read(Deadline);
     // Once the last batch has been read: End when this session received all it should and the
     // device finished the instance after its last frame; Cancelled when it received all that was
     // published but the device stopped early, or when it was closed or left first; Failed
     // otherwise.
     std::optional<Outcome> outcome() const;
+    // Readable while a batch waits, once the series has ended, and, following, while the next
+    // series waits for next. The same fd across series.
     int fd() const;
     const Description &description() const;
-    std::uint64_t instance_id() const; // the publisher instance this subscription joined
+    std::uint64_t instance_id() const;     // the publisher instance of the current series
+    std::uint64_t instance_number() const; // counts the device's series; 0 when it did not say
+    // Following: moves to the next series, closing this one; batches of this one stay valid.
+    // An every subscription joined it ahead, as this one ended; pull and latest join it here.
+    // A series not joined shows as instance_number jumping by more than one. False at the
+    // deadline, and always without follow.
+    bool next(Deadline);
     // A puller leaves the set: it takes no new range, still receives the rest of the range it is
     // in, and then ends Cancelled; a range it took but had not begun goes whole to the others. It
-    // is close for every and latest.
+    // stops following. For every and latest it is close.
     // Throws when the publisher cannot be told, and the subscription is then as it was.
     void leave(Deadline);
     void close(Deadline);
@@ -308,8 +325,11 @@ class Subscription
 
   private:
     friend class transport::PendingSubscription;
+    friend Subscription transport::follow(Subscription, transport::Reopen);
+    friend struct transport::Follow;
     explicit Subscription(std::unique_ptr<transport::Sub>);
     std::unique_ptr<transport::Sub> s_;
+    std::unique_ptr<transport::Follow> f_;
 };
 
 } // namespace TangoUcx

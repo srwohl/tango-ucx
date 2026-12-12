@@ -245,8 +245,9 @@ are the selection of what was published.
 
 - Emulator test mode in the Basler plugin; its failed-buffer branch.
 - A beam pipeline demonstration checked against truth.
-- A long-lived `Subscriber` with one receive arena.
-- A saver that follows the device across acquisitions, with its backlog in Health.
+- Carried sessions (ADR 0009): a following session goes on into the next series when it fits
+  its ring, with warm rings and no Open per series. In place of a long-lived `Subscriber`.
+  The saver that follows the device moves into 0.1, as `subscribe` with `follow`.
 - Overlapping instances: arena regions, quarantine per region, a budget policy, health per
   instance.
 - Alternating saver groups.
@@ -255,6 +256,7 @@ are the selection of what was published.
   errors, as a ZooKeeper ephemeral node lives with its session, so there is no lease. The same
   endpoint can tell a saver that an instance began, and carry its group. It reverses part of
   Cut 3 and needs a design of its own. `ucx_start(every, deadline)` then gains a form without the count.
+  Carried sessions answer the same need for savers that follow.
 - Frames selected by a record field, such as a time range or a scan region, and every Nth
   frame.
 - Filters on content for events: a region of interest over raw hits, decoded by the publisher.

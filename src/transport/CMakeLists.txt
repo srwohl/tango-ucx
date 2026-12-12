@@ -3,7 +3,7 @@
 
 add_library(tango-ucx-transport STATIC
     wire.cpp memory.cpp ucp.cpp topology.cpp engine.cpp instance.cpp delivery.cpp publisher.cpp
-    subscription.cpp batch.cpp testing.cpp)
+    subscription.cpp follow.cpp batch.cpp testing.cpp)
 # UCX's package has no target for libucm. A named one keeps this build's path to it out of
 # the exported targets; the package's config finds it again.
 find_library(UCX_UCM_LIBRARY NAMES ucm HINTS "${ucx_DIR}/../.." REQUIRED)

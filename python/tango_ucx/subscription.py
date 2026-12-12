@@ -298,6 +298,11 @@ class Subscription(AsyncSubscription):
     def description(self):
         return self._native.description
 
+    @property
+    def instance_number(self):
+        """Counts the device's series from 1; 0 when the publisher did not say."""
+        return self._native.instance_number
+
     def health(self):
         return self._native.health()
 

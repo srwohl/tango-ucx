@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <tango-ucx/testing.h>
 
 #include <nlohmann/json.hpp>
+
+#include <poll.h>
 
 #include <fstream>
 #include <future>
@@ -35,6 +38,11 @@ std::uint64_t instance_id(const Publisher &publisher)
 Subscription every(Publisher &publisher)
 {
     return testing::subscribe(publisher, test::small_options());
+}
+bool readable(int fd)
+{
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, 0) == 1;
 }
 std::size_t shared_memory_mappings()
 {
@@ -103,6 +111,40 @@ TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, 
     publisher.finish();
     CHECK(read_to_outcome(stopped, outcome) == std::vector<std::uint64_t>{0});
     CHECK(outcome == Outcome::Cancelled);
+}
+
+TEST_CASE("a following subscription moves to the next series with next, for each delivery, and "
+          "its fd stays the same")
+{
+    auto delivery = GENERATE(Delivery::Every, Delivery::Latest, Delivery::Pull);
+    INFO("delivery " << int(delivery));
+    Publisher publisher(test::small_description(), test::small_limits(2));
+    auto options = test::small_options(delivery, delivery == Delivery::Pull ? 8 : 0);
+    options.follow = true;
+    auto sub = testing::subscribe(publisher, options);
+    int fd = sub.fd();
+    CHECK(sub.instance_number() == 1);
+    CHECK_FALSE(sub.next(test::deadline(std::chrono::seconds(0)))); // this series runs
+    test::publish_one(publisher, std::byte{1});
+    publisher.finish();
+    std::optional<Outcome> outcome;
+    CHECK(read_to_outcome(sub, outcome) == std::vector<std::uint64_t>{0});
+    CHECK(outcome == Outcome::End);
+    CHECK(readable(fd));
+
+    publisher.begin(test::small_description(), test::deadline());
+    REQUIRE(sub.next(test::deadline()));
+    CHECK(sub.fd() == fd);
+    CHECK(sub.instance_id() == instance_id(publisher));
+    CHECK(sub.instance_number() == 2);
+    CHECK_FALSE(sub.outcome());
+    CHECK_FALSE(readable(fd));
+    test::publish_one(publisher, std::byte{2});
+    CHECK(test::eventually([&] { return readable(fd); }));
+    auto batch = sub.read(test::deadline());
+    REQUIRE(batch);
+    CHECK(batch->index(0) == 0);
+    CHECK(std::to_integer<int>(batch->payload(0)[0]) == 2);
 }
 
 TEST_CASE("closed sessions keep none of their peers' shared memory mapped across instances")

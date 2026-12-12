@@ -41,9 +41,12 @@ Pending prepare(std::string_view stream, SubscriptionOptions options)
     return Pending(std::make_unique<Pending::Impl>(pending_of(stream, std::move(options))));
 }
 
-Subscription subscribe(Publisher &publisher, SubscriptionOptions options, Close close)
+namespace
 {
-    auto pending = pending_of(transport::ucx_stream(publisher), std::move(options));
+Subscription open(Publisher &publisher, std::string_view stream, SubscriptionOptions options,
+                  Close close, Deadline d)
+{
+    auto pending = pending_of(stream, std::move(options));
     auto reply = transport::handle(publisher, pending.open_message());
     transport::Closer closer;
     if(close == Close::Fenced)
@@ -52,8 +55,20 @@ Subscription subscribe(Publisher &publisher, SubscriptionOptions options, Close 
             wire::Reply r;
             return wire::parse(transport::handle(publisher, document), r) && r.status == wire::Ok;
         };
-    return std::move(pending).start(
-        reply, std::chrono::steady_clock::now() + std::chrono::seconds(5), std::move(closer));
+    return std::move(pending).start(reply, d, std::move(closer));
+}
+} // namespace
+
+Subscription subscribe(Publisher &publisher, SubscriptionOptions options, Close close)
+{
+    auto first = open(publisher, transport::ucx_stream(publisher), options, close,
+                      std::chrono::steady_clock::now() + std::chrono::seconds(5));
+    if(!options.follow)
+        return first;
+    transport::Reopen reopen{[&publisher] { return transport::ucx_stream(publisher); },
+                             [&publisher, options, close](std::string_view stream, Deadline d)
+                             { return open(publisher, stream, options, close, d); }};
+    return transport::follow(std::move(first), std::move(reopen));
 }
 std::string command(Publisher &publisher, std::string_view json)
 {

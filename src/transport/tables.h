@@ -281,7 +281,7 @@ struct IndexRing
         if(level.load())
         {
             std::lock_guard l(m);
-            if(count.fetch_sub(1) == 1)
+            if(count.fetch_sub(1) == 1 && !raised.load()) // a signal keeps it readable
                 fd.clear();
         }
         else
@@ -545,6 +545,9 @@ struct Rings
                placements[2 * k] != placements[2 * k - 2] + placements[2 * k - 1];
     }
 };
+struct Follow;
+// The watched session's End or failure came.
+void session_ended(Follow &);
 struct Sub final : Owner
 {
     Offer offer;
@@ -576,6 +579,7 @@ struct Sub final : Owner
     std::array<char, 256> failure{};
     Text<64> transport; // every lane, as a publisher's row keeps them: two RDMA rails take 35
     std::atomic<int> outcome{0};
+    std::atomic<Follow *> follower{nullptr}; // told when the outcome is set
     mutable std::mutex health_mutex;
     Health observation;
     std::int64_t last_health_ns = 0;
@@ -605,6 +609,8 @@ struct Sub final : Owner
     void on_recv(SubOpMeta *, ucs_status_t);
     void on_ctrl(SubOpMeta *, ucs_status_t);
     void fail(std::string_view);
+    // Sets the outcome once, wakes the reader and tells the follower.
+    void end_with(Outcome);
     void landed(std::uint32_t);
     bool fits(std::uint64_t, std::uint64_t, std::uint64_t) const;
     bool assemble(std::int64_t);

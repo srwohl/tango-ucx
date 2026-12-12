@@ -663,8 +663,7 @@ class PythonSubscription
 {
   public:
     PythonSubscription(Subscription subscription, int gpu)
-        : subscription_(std::move(subscription)), description_(subscription_.description()),
-          gpu_(gpu)
+        : subscription_(std::move(subscription)), gpu_(gpu)
     {
     }
 
@@ -689,7 +688,8 @@ class PythonSubscription
         }
         if(!batch)
             return py::none();
-        return py::cast(std::make_shared<PythonBatch>(std::move(*batch), description_, gpu_));
+        return py::cast(
+            std::make_shared<PythonBatch>(std::move(*batch), subscription_.description(), gpu_));
     }
 
     int fd() const
@@ -704,7 +704,12 @@ class PythonSubscription
 
     py::dict description() const
     {
-        return description_dict(description_);
+        return description_dict(subscription_.description());
+    }
+
+    std::uint64_t instance_number() const
+    {
+        return subscription_.instance_number();
     }
 
     py::dict health() const
@@ -728,7 +733,6 @@ class PythonSubscription
 
   private:
     Subscription subscription_;
-    Description description_;
     int gpu_;
 };
 
@@ -862,6 +866,7 @@ PYBIND11_MODULE(_core, module)
         .def_property_readonly("fd", &PythonSubscription::fd)
         .def_property_readonly("outcome", &PythonSubscription::outcome)
         .def_property_readonly("description", &PythonSubscription::description)
+        .def_property_readonly("instance_number", &PythonSubscription::instance_number)
         .def("health", &PythonSubscription::health)
         .def("leave", &PythonSubscription::leave, py::arg("timeout") = 5.0)
         .def("close", &PythonSubscription::close, py::arg("timeout") = 5.0);

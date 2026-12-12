@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include "follow.h"
 #include "idle.h"
 #include "tables.h"
 #include "topology.h"
@@ -566,8 +567,7 @@ void Sub::decide(std::int64_t now)
                      : std::format("the publisher ended the session for reason {}, which this "
                                    "subscriber does not know",
                                    int(end.reason)));
-            outcome.store(int(TangoUcx::Outcome::Failed));
-            queue.signal();
+            end_with(TangoUcx::Outcome::Failed);
             return;
         }
         if(assembled == end.sequences)
@@ -590,24 +590,28 @@ void Sub::decide(std::int64_t now)
                                        int(end.outcome)));
                 result = TangoUcx::Outcome::Failed;
             }
-            outcome.store(int(result));
-            queue.signal();
+            end_with(result);
             return;
         }
         auto last = std::max(last_landed_ns, end_at_ns);
         if(drained && quiet_turns > 64 && now - last > k_end_grace_ns)
         {
             fail("a sequence below End never arrived");
-            outcome.store(int(TangoUcx::Outcome::Failed));
-            queue.signal();
+            end_with(TangoUcx::Outcome::Failed);
             return;
         }
     }
     if(failed && drained)
-    {
-        outcome.store(int(TangoUcx::Outcome::Failed));
-        queue.signal();
-    }
+        end_with(TangoUcx::Outcome::Failed);
+}
+void Sub::end_with(TangoUcx::Outcome o)
+{
+    int none = 0;
+    if(!outcome.compare_exchange_strong(none, int(o)))
+        return;
+    queue.signal();
+    if(auto *f = follower.load())
+        session_ended(*f);
 }
 void Sub::release_batch(std::uint32_t k)
 {
@@ -890,7 +894,10 @@ Subscription PendingSubscription::start(std::string_view reply, Deadline d, Clos
     if(m.status != wire::Ok)
     {
         std::string detail(m.detail.data(), m.detail_bytes);
-        throw std::runtime_error(status_text(m.status) + (detail.empty() ? "" : ": " + detail));
+        auto s = m.status;
+        throw Refused(status_text(s) + (detail.empty() ? "" : ": " + detail),
+                      s == wire::Started || s == wire::InstanceId || s == wire::Finished,
+                      s == wire::NoSession || s == wire::Busy || s == wire::Timeout);
     }
     // The Open was accepted, so the publisher holds a row: a failure from here on closes the
     // session. A reply without an address fails at the endpoint.
@@ -927,6 +934,7 @@ Subscription &Subscription::operator=(Subscription &&other) noexcept
     {
         close(std::chrono::steady_clock::now() + std::chrono::seconds(2));
         s_ = std::move(other.s_);
+        f_ = std::move(other.f_);
     }
     return *this;
 }
@@ -952,7 +960,9 @@ std::optional<Outcome> Subscription::outcome() const
 }
 int Subscription::fd() const
 {
-    return s_ ? s_->queue.watch() : -1;
+    if(!s_)
+        return -1;
+    return f_ ? f_->fd(*s_) : s_->queue.watch();
 }
 const Description &Subscription::description() const
 {
@@ -966,6 +976,48 @@ std::uint64_t Subscription::instance_id() const
         throw std::logic_error("moved subscription");
     return s_->offer.instance_id;
 }
+std::uint64_t Subscription::instance_number() const
+{
+    if(!s_)
+        throw std::logic_error("moved subscription");
+    return s_->offer.instance_number;
+}
+bool Subscription::next(Deadline d)
+{
+    if(!s_ || !f_)
+        return false;
+    auto &f = *f_;
+    std::optional<Subscription> joined;
+    {
+        std::unique_lock l(f.m);
+        // Every: the session joined ahead. Pull and latest: this one's End or failure.
+        auto there = [&]
+        { return f.stopping || (f.delivery == Delivery::Every ? !!f.ahead : f.ended); };
+        if(!f.cv.wait_until(l, d, there) || f.stopping)
+            return false;
+        if(f.delivery == Delivery::Every)
+        {
+            joined = std::move(f.ahead);
+            f.ahead.reset();
+            f.ready.clear();
+        }
+    }
+    if(!joined)
+    {
+        joined = f.join(d);
+        if(!joined)
+            return false;
+        f.watch(*joined->s_);
+    }
+    else
+        f.cv.notify_all(); // the thread may join the next one once this one ends
+    auto previous = std::move(s_);
+    s_ = std::move(joined->s_);
+    f.moved_to(*s_);
+    Subscription(std::move(previous))
+        .close(std::chrono::steady_clock::now() + std::chrono::seconds(2));
+    return true;
+}
 void Subscription::leave(Deadline d)
 {
     if(!s_)
@@ -977,9 +1029,13 @@ void Subscription::leave(Deadline d)
     }
     if(!s_->closer(wire::format(wire::CloseMessage{s_->session, true}), d))
         throw std::runtime_error("the publisher refused the leave or did not answer");
+    if(f_)
+        f_->stop();
 }
 void Subscription::close(Deadline d)
 {
+    if(f_)
+        f_->stop();
     if(!s_ || !s_->loop.joinable())
         return;
     auto *s = s_.get();

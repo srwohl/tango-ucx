@@ -30,74 +30,12 @@ void attach_publisher(Tango::DeviceImpl &, Publisher &);
 // Returns once no UCX command or attribute read is inside the publisher.
 void detach_publisher(Tango::DeviceImpl &);
 // Finds the UCX commands, reads UcxStream, opens a session of the options' delivery and waits for
-// the publisher's Ready.
+// the publisher's Ready, for five seconds or until the deadline. With `follow` it waits until the
+// deadline for a series it can join: a device server not up yet, or a series an every
+// subscription can no longer join, is read again until a later one comes. The subscription then
+// goes on to each later series through next, and reads UcxStream only once a session has ended.
+// A device without UCX commands, or of another version, throws at once.
 Subscription subscribe(Tango::DeviceProxy &, SubscriptionOptions = {});
+Subscription subscribe(Tango::DeviceProxy &, SubscriptionOptions, Deadline);
 
-// How a Follower joins each instance.
-struct FollowerOptions
-{
-    SubscriptionOptions subscription;     // with the delivery, and a puller's range
-    std::chrono::milliseconds join{5000}; // the wait for the publisher's Ready
-    // Joined runs held at once, handed out or waiting for next(): each has its own receive ring,
-    // of up to subscription.budget. At the bound the follower joins the next instance only once a
-    // run is destroyed, and meanwhile a start fence that counts it holds the device.
-    std::size_t runs = 2;
-    // How often the follower reads UcxStream. A new instance is noticed at most this long after
-    // it begins, and meanwhile a start fence that counts the follower holds the device.
-    std::chrono::milliseconds poll{10};
-};
-namespace detail
-{
-struct Followed;
-}
-// One instance of a followed device, from a Follower: joined, or missed. A joined run's session
-// tells how the instance ended: its outcome is End only when it received every frame and the
-// device finished the instance after its last.
-class Run
-{
-  public:
-    Run(Run &&) noexcept;
-    Run &operator=(Run &&) noexcept;
-    Run(const Run &) = delete;
-    Run &operator=(const Run &) = delete;
-    ~Run();
-    std::uint64_t instance_id() const;     // 0 for an instance the follower never saw
-    std::uint64_t instance_number() const; // 0 when the publisher did not say
-    // The run's session; nullptr when the run was missed.
-    Subscription *subscription();
-    // Why the follower did not join the instance; empty when it did.
-    const std::string &missed() const;
-
-  private:
-    friend struct detail::Followed;
-    Run(std::shared_ptr<detail::Followed>, std::uint64_t id, std::uint64_t number,
-        std::optional<Subscription>, std::string missed);
-    std::shared_ptr<detail::Followed> f_;
-    std::uint64_t id_ = 0, number_ = 0;
-    std::optional<Subscription> subscription_;
-    std::string missed_;
-};
-// Follows a device across its publisher instances: a thread of its own reads UcxStream every
-// `poll` and joins each new instance, so a consumer still busy with one run does not hold up the
-// next. It asks the device and subscribes to no Tango event: a device server that is not up yet
-// is a read that fails until it answers. Only the instance active when the follower is made is
-// skipped if it cannot be joined: it began before anyone followed.
-class Follower
-{
-  public:
-    explicit Follower(Tango::DeviceProxy &, FollowerOptions = {});
-    Follower(Follower &&) noexcept;
-    Follower &operator=(Follower &&) noexcept;
-    Follower(const Follower &) = delete;
-    Follower &operator=(const Follower &) = delete;
-    // Closes the runs not handed out. It may wait for a read or a join under way.
-    ~Follower();
-    // The next run, in the order the instances began; nullopt at the deadline. A run is missed
-    // when its Open is refused or fails, or when the instance numbers skip one that began and
-    // ended between two reads, such as while the device server was unreachable.
-    std::optional<Run> next(Deadline);
-
-  private:
-    std::shared_ptr<detail::Followed> f_;
-};
 } // namespace TangoUcx

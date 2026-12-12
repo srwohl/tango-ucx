@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "join.h"
-
 #include <tango-ucx/tango.h>
 #include <transport.h>
 #include <wire.h>
@@ -13,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 
 namespace TangoUcx
 {
@@ -88,6 +87,7 @@ Subscription open_session(Tango::DeviceProxy &proxy, std::optional<std::string_v
     };
     return std::move(pending).start(reply, deadline, std::move(closer));
 }
+constexpr std::chrono::milliseconds k_starting{100};
 Deadline in_five_seconds()
 {
     return std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -96,14 +96,53 @@ Deadline in_five_seconds()
 
 Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options)
 {
-    return open_session(proxy, {}, in_five_seconds(), std::move(options));
+    return subscribe(proxy, std::move(options), in_five_seconds());
 }
-namespace detail
+Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options, Deadline deadline)
 {
-Subscription join(Tango::DeviceProxy &proxy, std::string_view stream, Deadline deadline,
-                  const FollowerOptions &options)
-{
-    return open_session(proxy, stream, deadline, options.subscription);
+    if(!options.follow)
+        return open_session(proxy, {}, deadline, options);
+    // The follower's reads and Opens use their own copy of the proxy: they may run on the
+    // subscription's thread, after the caller's proxy is gone.
+    auto link = std::make_shared<Tango::DeviceProxy>(proxy);
+    transport::Reopen reopen{[link]
+                             {
+                                 std::string stream;
+                                 link->read_attribute("UcxStream") >> stream;
+                                 return stream;
+                             },
+                             [link, options](std::string_view stream, Deadline d)
+                             { return open_session(*link, stream, d, options); }};
+    // A device server that is starting is read every 100 ms at most. A series that refused the
+    // Open is passed over until UcxStream names another.
+    std::uint64_t passed = 0;
+    for(auto wait = std::chrono::milliseconds(2);; wait = std::min(wait * 2, k_starting))
+    {
+        try
+        {
+            auto stream = reopen.stream();
+            auto offer = transport::parse_ucx_stream(stream);
+            if(offer.instance_id != passed)
+                try
+                {
+                    return transport::follow(reopen.open(stream, deadline), reopen);
+                }
+                catch(const transport::Refused &refused)
+                {
+                    if(!refused.later && !refused.again)
+                        throw;
+                    if(refused.later)
+                        passed = offer.instance_id;
+                }
+        }
+        catch(const Tango::DevFailed &) // not up yet, or no instance has begun
+        {
+        }
+        auto now = std::chrono::steady_clock::now();
+        if(now >= deadline)
+            throw std::runtime_error(proxy.dev_name() +
+                                     ": no series to follow before the deadline");
+        std::this_thread::sleep_for(std::min<Deadline::duration>(wait, deadline - now));
+    }
 }
-} // namespace detail
 } // namespace TangoUcx

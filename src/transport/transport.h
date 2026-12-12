@@ -6,6 +6,7 @@
 #include <tango-ucx/ucx.h>
 
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -53,6 +54,26 @@ class PendingSubscription
 };
 
 PendingSubscription prepare(const Offer &, SubscriptionOptions = {});
+// An Open the publisher refused. `later`: the series cannot take it, and a later one may.
+// `again`: the same series may take it once a session or the loop is free.
+struct Refused : std::runtime_error
+{
+    Refused(const std::string &what, bool later, bool again)
+        : std::runtime_error(what), later(later), again(again)
+    {
+    }
+    bool later, again;
+};
+
+// How a following subscription reaches the next series: UcxStream now, and the Open of the series
+// a UcxStream document names, waiting for its Ready until the deadline.
+struct Reopen
+{
+    std::function<std::string()> stream;
+    std::function<Subscription(std::string_view stream, Deadline)> open;
+};
+// The subscription follows the device from its series on.
+Subscription follow(Subscription, Reopen);
 
 // The GPU runtime's interface lives in testing.h, where a test registers a fake.
 using testing::Allocation;

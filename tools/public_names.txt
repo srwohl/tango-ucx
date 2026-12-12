@@ -48,6 +48,7 @@ Delivery
 SubscriptionOptions
 SubscriptionOptions::delivery
 SubscriptionOptions::range
+SubscriptionOptions::follow
 SubscriptionOptions::budget
 SubscriptionOptions::batch
 SubscriptionOptions::max_wait
@@ -64,6 +65,8 @@ Subscription::outcome
 Subscription::fd
 Subscription::description
 Subscription::instance_id
+Subscription::instance_number
+Subscription::next
 Subscription::leave
 Subscription::close
 Subscription::health
@@ -86,18 +89,6 @@ GpuView::payload_bytes
 GpuView::records
 GpuView::frames
 subscribe
-FollowerOptions
-FollowerOptions::subscription
-FollowerOptions::join
-FollowerOptions::runs
-FollowerOptions::poll
-Run
-Run::instance_id
-Run::instance_number
-Run::subscription
-Run::missed
-Follower
-Follower::next
 
 # Both: what Health reports
 Health::frames

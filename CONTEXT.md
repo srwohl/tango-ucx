@@ -88,6 +88,11 @@ frame index from 0, sessions, slots and End. A publisher has at most one active 
 Earlier ones may still be draining, closing their sessions once nothing of theirs is sent.
 _Avoid_: incarnation, acquisition, epoch
 
+**Series**:
+A publisher instance as a subscriber sees it: the frames from one `begin` to its End. A
+device's series are counted from 1 by the instance number.
+_Avoid_: run, scan, acquisition
+
 **Arena**:
 The publisher's registered source memory, faulted in when it is made and kept across
 instances. Each instance's source ring is a region of it. It is replaced only when a ring
@@ -143,8 +148,8 @@ A process that receives a UCX stream.
 _Avoid_: client, consumer, sink
 
 **Subscription**:
-What a subscriber holds to receive one UCX stream. That is one session, its receive ring, and
-the batches delivered from it. It ends when its session ends.
+What a subscriber holds to receive one UCX stream. That is one session at a time, its receive
+ring, and the batches delivered from it. It ends when its session ends, unless it follows.
 _Avoid_: stream (alone), reader, attachment, connection
 
 **Delivery**:
@@ -181,6 +186,12 @@ _Avoid_: block, stripe, shard
 A puller going out of its set without a gap. It takes no new range, receives the rest of the
 range it is in, and then ends cancelled. A range it took but had not begun moves whole.
 _Avoid_: unsubscribe, quit
+
+**Follow**:
+A subscription going on from one series of a device to the next, through `next`. An every
+subscription joins the next series as the last ends; pull and latest join it in `next`. A
+series that began and ended meanwhile is not joined, and the instance number jumps.
+_Avoid_: watch, reconnect, auto-resubscribe
 
 **Missing**:
 A frame that no puller of a set received and released. Either it was in the ring of a puller that

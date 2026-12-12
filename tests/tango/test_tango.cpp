@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -363,108 +364,94 @@ std::vector<std::uint64_t> read_all(Subscription &sub, std::optional<Outcome> &o
 }
 } // namespace
 
-TEST_CASE("a follower joins each instance as it begins, and its session tells a completed run from "
-          "one stopped early")
-{
-    auto proxy = device();
-    proxy.set_timeout_millis(10'000);
-    Follower follower(proxy, {.subscription = {.budget = 1 << 20, .batch = 4, .label = "saver"}});
-
-    // The instance active as the follower starts has not started: the follower joins it.
-    auto first = follower.next(in());
-    REQUIRE(first);
-    CHECK(first->instance_id() == instance_id(proxy));
-    CHECK(first->instance_number() == 1);
-    REQUIRE(first->subscription());
-    command(proxy, "Start", 10);
-    std::optional<Outcome> outcome;
-    CHECK(read_all(*first->subscription(), outcome).size() == 10);
-    CHECK(outcome == Outcome::End);
-    first.reset(); // closes its session, so Prepare need not wait for it
-
-    // Stopped early: the session received every frame published, and is cancelled.
-    command(proxy, "Prepare", 2);
-    auto second = follower.next(in());
-    REQUIRE(second);
-    CHECK(second->instance_id() == instance_id(proxy));
-    REQUIRE(second->subscription());
-    CHECK(publish(proxy, 3) == 3);
-    proxy.command_inout("Stop");
-    CHECK(read_all(*second->subscription(), outcome) == std::vector<std::uint64_t>{0, 1, 2});
-    CHECK(outcome == Outcome::Cancelled);
-    second.reset();
-    CHECK_FALSE(follower.next(in(1s))); // each instance once, however often it is read
-}
-
-TEST_CASE("a follower at its bound joins the next instance only once a run is gone, and reports "
-          "one it could not join as missed")
-{
-    auto proxy = device();
-    proxy.set_timeout_millis(10'000);
-    Follower follower(proxy, {.subscription = {.budget = 1 << 20}, .runs = 1});
-    auto held = follower.next(in());
-    REQUIRE(held);
-    REQUIRE(held->subscription());
-    held->subscription()->close(in()); // the session is gone, but the run still counts
-
-    command(proxy, "Prepare", 2);
-    auto started = instance_id(proxy);
-    CHECK_FALSE(follower.next(in(1s))); // at the bound: not joined
-    command(proxy, "Start", 5);         // and the device does not wait for it
-    held.reset();
-    auto missed = follower.next(in());
-    REQUIRE(missed);
-    CHECK(missed->instance_id() == started);
-    CHECK_FALSE(missed->subscription());
-    CHECK_FALSE(missed->missed().empty());
-
-    // A follower that starts while an instance runs skips it: it began before anyone followed.
-    Follower late(proxy, {.subscription = {.budget = 1 << 20}});
-    CHECK_FALSE(late.next(in(1s)));
-}
-
-TEST_CASE("a follower reports an instance that began and ended between two of its reads as missed")
+TEST_CASE("a following subscription joins each series as the last ends, and its outcome tells "
+          "a completed series from one stopped early")
 {
     test::DeviceServer server(test::DeviceServer::free_port()); // its instance numbers from 1
     Tango::DeviceProxy proxy(server.device());
     proxy.set_timeout_millis(10'000);
-    Follower follower(proxy, {.subscription = {.budget = 1 << 20}, .poll = 3s});
-    auto first = follower.next(in());
-    REQUIRE(first);
-    REQUIRE(first->subscription());
-    CHECK(first->instance_number() == 1);
-    first.reset();
+    auto sub = subscribe(proxy, {.follow = true, .budget = 1 << 20, .batch = 4, .label = "saver"});
+    CHECK(sub.instance_number() == 1);
+    CHECK_FALSE(sub.next(in(0s))); // no next series while this one runs
+    command(proxy, "Start", 10);
+    std::optional<Outcome> outcome;
+    CHECK(read_all(sub, outcome).size() == 10);
+    CHECK(outcome == Outcome::End);
 
-    proxy.command_inout("Begin"); // 2 begins, and the next Begin cancels it, before the next read
+    // Stopped early: the session received every frame published, and is cancelled.
     proxy.command_inout("Begin");
-    auto missed = follower.next(in());
-    REQUIRE(missed);
-    CHECK(missed->instance_number() == 2);
-    CHECK(missed->instance_id() == 0);
-    CHECK_FALSE(missed->subscription());
-    CHECK_FALSE(missed->missed().empty());
-    auto third = follower.next(in());
-    REQUIRE(third);
-    CHECK(third->instance_number() == 3);
-    CHECK(third->instance_id() == instance_id(proxy));
-    CHECK(third->subscription());
+    REQUIRE(sub.next(in()));
+    CHECK(sub.instance_id() == instance_id(proxy));
+    CHECK(sub.instance_number() == 2);
+    CHECK(publish(proxy, 3) == 3);
+    proxy.command_inout("Stop");
+    CHECK(read_all(sub, outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(outcome == Outcome::Cancelled);
+    CHECK_FALSE(sub.next(in(1s))); // each series once, however often UcxStream is read
 }
 
-TEST_CASE("a follower made before its device server joins the server's first instance at once")
+TEST_CASE("an every subscription joins the next series ahead, and misses the series that began "
+          "and ended while that one waited for next")
+{
+    test::DeviceServer server(test::DeviceServer::free_port());
+    Tango::DeviceProxy proxy(server.device());
+    proxy.set_timeout_millis(10'000);
+    auto sub = subscribe(proxy, {.follow = true, .budget = 1 << 20});
+    proxy.command_inout("Begin");       // cancels 1
+    CHECK(start_when(proxy, 1, 0, 5s)); // 2 starts on the session joined ahead, and ends at once
+    proxy.command_inout("Begin");       // 3, which nobody joins before
+    proxy.command_inout("Begin");       // 4 cancels it
+    std::optional<Outcome> outcome;
+    CHECK(read_all(sub, outcome).empty());
+    CHECK(outcome == Outcome::Cancelled);
+    REQUIRE(sub.next(in()));
+    CHECK(sub.instance_number() == 2);
+    CHECK(read_all(sub, outcome).empty());
+    CHECK(outcome == Outcome::End);
+    REQUIRE(sub.next(in()));
+    CHECK(sub.instance_number() == 4);
+    CHECK(sub.instance_id() == instance_id(proxy));
+}
+
+TEST_CASE("a following subscription made before its device server waits for the server's first "
+          "series")
 {
     auto port = test::DeviceServer::free_port();
     Tango::DeviceProxy proxy(test::DeviceServer::device(port));
     proxy.set_timeout_millis(10'000);
-    Follower follower(proxy, {.subscription = {.budget = 1 << 20}});
+    auto pending =
+        std::async(std::launch::async,
+                   [&] { return subscribe(proxy, {.follow = true, .budget = 1 << 20}, in()); });
     test::DeviceServer server(port);
-    auto started = std::chrono::steady_clock::now();
-    auto run = follower.next(in());
-    REQUIRE(run);
-    CHECK(std::chrono::steady_clock::now() - started < 2s); // well inside a start fence
-    REQUIRE(run->subscription());
-    CHECK(run->instance_number() == 1);
-    command(proxy, "Start", 3);
+    auto sub = pending.get();
+    CHECK(sub.instance_number() == 1);
+    Tango::DeviceProxy device(server.device());
+    device.set_timeout_millis(10'000);
+    command(device, "Start", 3);
     std::optional<Outcome> outcome;
-    CHECK(read_all(*run->subscription(), outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(read_all(sub, outcome) == std::vector<std::uint64_t>{0, 1, 2});
+    CHECK(outcome == Outcome::End);
+}
+
+TEST_CASE("a following every subscription made after the start joins the next series, and one "
+          "without follow is refused")
+{
+    test::DeviceServer server(test::DeviceServer::free_port());
+    Tango::DeviceProxy proxy(server.device()), subscriber(server.device());
+    proxy.set_timeout_millis(10'000);
+    subscriber.set_timeout_millis(10'000);
+    CHECK(publish(proxy, 1) == 1); // series 1 has started
+    CHECK_THROWS(subscribe(subscriber, {.budget = 1 << 20}));
+    auto pending =
+        std::async(std::launch::async, [&]
+                   { return subscribe(subscriber, {.follow = true, .budget = 1 << 20}, in()); });
+    CHECK(pending.wait_for(300ms) == std::future_status::timeout); // series 1 is passed over
+    proxy.command_inout("Begin");
+    auto sub = pending.get();
+    CHECK(sub.instance_number() == 2);
+    CHECK(publish(proxy, 2) == 2);
+    proxy.command_inout("Finish");
+    std::optional<Outcome> outcome;
+    CHECK(read_all(sub, outcome) == std::vector<std::uint64_t>{0, 1});
     CHECK(outcome == Outcome::End);
 }

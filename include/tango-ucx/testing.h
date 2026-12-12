@@ -20,7 +20,8 @@ enum class Close
     Fenced,
     Lost // the Close never reaches the publisher
 };
-// An in-process subscription, with no Tango. Fenced: the publisher must outlive the subscription.
+// An in-process subscription, with no Tango, following the publisher's series with `follow`.
+// Fenced or following: the publisher must outlive the subscription.
 Subscription subscribe(Publisher &, SubscriptionOptions = {}, Close = Close::Fenced);
 std::string command(Publisher &, std::string_view json); // a UCX command, as literal JSON
 std::string ucx_stream(const Publisher &);

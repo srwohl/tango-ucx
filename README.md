@@ -109,7 +109,9 @@ The public C++ interfaces are [ucx.h](include/tango-ucx/ucx.h) and
 1. Register `install_ucx_commands()` and `install_ucx_attributes()` with its Tango class.
 2. Construct a `Publisher` with `PublisherLimits` when the device is created, and
    `attach_publisher()` it to the device. Set `allow_every` if every delivery or pull is
-   needed. The publisher keeps its UCX resources for the life of the device.
+   needed. The publisher keeps its UCX resources for the life of the device. Count two
+   sessions in `max_sessions` for each subscription that follows: it holds its ended session
+   until `next`, and an every one joins the next series ahead.
 3. For each acquisition, call `begin(description, deadline)`. This starts a new publisher
    instance, with a new instance ID and frame indices from 0. A `begin` finishes the previous
    instance, which closes its sessions after their End. It waits for the sessions still owed
