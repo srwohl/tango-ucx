@@ -86,14 +86,26 @@ std::optional<Subscription> Follow::join(Deadline d)
             auto document = reopen.stream();
             auto offer = parse_ucx_stream(document);
             if(offer.instance_id != seen_id)
-            {
-                // Seen from here on: if its Open fails, the series is missed.
-                seen_id = offer.instance_id;
-                return reopen.open(document,
-                                   std::min(d, std::chrono::steady_clock::now() + k_join));
-            }
+                try
+                {
+                    auto joined = reopen.open(
+                        document, std::min(d, std::chrono::steady_clock::now() + k_join));
+                    seen_id = offer.instance_id;
+                    return joined;
+                }
+                catch(const Refused &refused)
+                {
+                    // A full table or a busy publisher may take it at the next read. Any other
+                    // refusal misses the series.
+                    if(!refused.again)
+                        seen_id = offer.instance_id;
+                }
+                catch(...) // its Open failed: the series is missed
+                {
+                    seen_id = offer.instance_id;
+                }
         }
-        catch(...) // the device is not up yet, or the series' Open failed
+        catch(...) // the device is not up yet
         {
         }
         std::unique_lock l(m);

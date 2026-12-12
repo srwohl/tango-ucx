@@ -12,6 +12,7 @@
 #include <fstream>
 #include <future>
 #include <string>
+#include <thread>
 
 using namespace TangoUcx;
 
@@ -166,6 +167,30 @@ TEST_CASE("an every subscription's fd is not readable after a next that waited f
         CHECK(sub.instance_number() == std::uint64_t(series));
         CHECK_FALSE(readable(fd)); // nothing waits: no batch, no End, no series ahead
     }
+}
+
+TEST_CASE("a following puller whose next finds the session table full joins the series once a "
+          "row is free")
+{
+    Publisher publisher(test::small_description(), test::small_limits(1));
+    auto options = test::small_options(Delivery::Pull, 8);
+    options.follow = true;
+    auto sub = testing::subscribe(publisher, options);
+    publisher.finish();
+    std::optional<Outcome> outcome;
+    CHECK(read_to_outcome(sub, outcome).empty());
+    publisher.begin(test::small_description(), test::deadline());
+    auto holder = testing::subscribe(publisher, test::small_options(Delivery::Latest, 0));
+    auto freed = std::async(std::launch::async,
+                            [&]
+                            {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                holder.close(test::deadline());
+                            });
+    REQUIRE(sub.next(test::deadline())); // refused NoSession at first, then joined
+    CHECK(sub.instance_number() == 2);
+    CHECK(sub.instance_id() == instance_id(publisher));
+    freed.get();
 }
 
 TEST_CASE("closed sessions keep none of their peers' shared memory mapped across instances")

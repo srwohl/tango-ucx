@@ -38,7 +38,8 @@ struct Follow
     // No session is joined from here on, and the one ahead is closed.
     void stop();
     // Reads UcxStream until a newer series is there and opens it: the session, or nothing at
-    // the deadline or once stopped. A series whose Open fails is missed.
+    // the deadline or once stopped. A series whose Open fails, or is refused for good, is missed;
+    // one refused for now, at a full table or a busy publisher, is tried again.
     std::optional<Subscription> join(Deadline);
     // The session whose End or failure starts the next read.
     void watch(Sub &);
