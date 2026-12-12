@@ -455,3 +455,12 @@ TEST_CASE("a following every subscription made after the start joins the next se
     CHECK(read_all(sub, outcome) == std::vector<std::uint64_t>{0, 1});
     CHECK(outcome == Outcome::End);
 }
+
+TEST_CASE("a following subscription to a device without UCX commands throws at once")
+{
+    Tango::DeviceProxy plain(device().adm_name()); // the server's admin device
+    auto started = std::chrono::steady_clock::now();
+    CHECK_THROWS_AS(subscribe(plain, {.follow = true, .budget = 1 << 20}, in()),
+                    std::runtime_error);
+    CHECK(std::chrono::steady_clock::now() - started < 2s);
+}

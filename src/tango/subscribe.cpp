@@ -116,10 +116,18 @@ Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options, D
     // A device server that is starting is read every 100 ms at most. A series that refused the
     // Open is passed over until UcxStream names another.
     std::uint64_t passed = 0;
+    bool found = false;
     for(auto wait = std::chrono::milliseconds(2);; wait = std::min(wait * 2, k_starting))
     {
         try
         {
+            // Once the server answers: a device without UCX commands, or of another version,
+            // throws here at once.
+            if(!found)
+            {
+                discover(*link);
+                found = true;
+            }
             auto stream = reopen.stream();
             auto offer = transport::parse_ucx_stream(stream);
             if(offer.instance_id != passed)
@@ -135,7 +143,7 @@ Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options, D
                         passed = offer.instance_id;
                 }
         }
-        catch(const Tango::DevFailed &) // not up yet, or no instance has begun
+        catch(const Tango::DevFailed &) // not up yet, or no series has begun
         {
         }
         auto now = std::chrono::steady_clock::now();
