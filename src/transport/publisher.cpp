@@ -204,13 +204,6 @@ void Publisher::finish(Outcome outcome)
         p_->poke();
     }
 }
-void Publisher::on_instance(std::function<void(const InstanceEvent &)> f)
-{
-    if(!p_)
-        throw std::logic_error("moved publisher");
-    std::lock_guard lock(p_->instance_lock);
-    p_->on_instance = std::move(f);
-}
 std::span<std::byte> Publisher::lent_ring() const
 {
     // A finishing instance stays current while the next is made, and the loop may replace the
@@ -295,15 +288,6 @@ std::shared_ptr<Pub> required_instance(const std::shared_ptr<Engine> &p)
 std::string ucx_stream(const Publisher &publisher)
 {
     return wire::format(required_instance(publisher.p_)->stream_message());
-}
-// Answers also while no instance has begun or ended: then its instance_id is 0.
-std::string ucx_ended(const Publisher &publisher)
-{
-    if(!publisher.p_)
-        throw std::logic_error("moved publisher");
-    std::lock_guard lock(publisher.p_->ended_lock);
-    return publisher.p_->ended_document.empty() ? wire::format(wire::EndedMessage{})
-                                                : publisher.p_->ended_document;
 }
 // Formatted on the calling thread, from the loop's fixed Health copy.
 std::string ucx_sessions(const Publisher &publisher)

@@ -596,7 +596,6 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     std::int64_t last_topology_ns = 0;
     bool quarantined = false;
     bool source_failed = false;
-    bool ended_told = false; // its Ended was given to the engine
     std::shared_ptr<Pub> self_keep;
 
     Pub(std::shared_ptr<Engine>, Description, PublisherPlan);
@@ -636,12 +635,11 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     // Nothing of this instance is being sent, nor can be: the device returned every slot it
     // acquired, every send completed and every ready session was sent End.
     bool quiet() const;
-    // Ended for its followers: no session is still owed an End, or it was quarantined. Quiet, and
-    // no retiring session waits to be sent its End.
-    bool ended() const;
-    wire::EndedMessage ended_message() const;
+    // The outcome End carries: the device's, or Failed for a failed GPU source or a frame no
+    // puller received, or Cancelled when nobody finished the instance.
+    Outcome outcome() const;
     wire::StreamMessage stream_message() const; // on any thread: only fixed fields
-    bool done() const; // Ended, and every session closed
+    bool done() const;                          // Ended, and every session closed
     void retire_all();
     void count_holding();
     void release_memory() noexcept; // what is registered with UCX
@@ -737,13 +735,6 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     std::shared_ptr<BeginRequest> begin_request;
     bool begin_closed = false; // shutdown has refused what is left
     std::atomic<bool> begin_posted{false};
-    // The device's instance callback (Publisher::on_instance). The loop calls it holding the
-    // lock, so whoever replaces it waits for a call in progress.
-    std::mutex instance_lock;
-    std::function<void(const InstanceEvent &)> on_instance;
-    // The UcxEnded document: the loop writes it, and attribute reads take it.
-    mutable std::mutex ended_lock;
-    std::string ended_document;
 
     // The progress loop's own.
     std::shared_ptr<Pub> active;
@@ -772,9 +763,6 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     void shutdown();
     bool begin_pass(std::int64_t);
     void make_instance(BeginRequest &);
-    // Tells the device of each instance that has newly ended for its followers.
-    bool ended_pass();
-    void tell(InstanceEvent);
     bool control_pass();
     bool busy() const;
     Pub *owner_of(std::uint64_t session) const;

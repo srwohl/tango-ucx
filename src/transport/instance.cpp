@@ -145,25 +145,13 @@ bool Pub::quiet() const
     }
     return true;
 }
-bool Pub::ended() const
-{
-    if(quarantined)
-        return true;
-    if(!quiet())
-        return false;
-    for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
-        if(rows[row_index].in_use() && rows[row_index].end == EndNotice::Due)
-            return false;
-    return true;
-}
 // A failed GPU source, or a frame no puller received, fails the instance whatever its device
 // stated. An instance nobody finished, which the publisher closed, was cancelled.
-wire::EndedMessage Pub::ended_message() const
+Outcome Pub::outcome() const
 {
-    auto outcome = phase.stated().value_or(Outcome::Cancelled);
     if(source_failed || pull.missing())
-        outcome = Outcome::Failed;
-    return {instance_id, instance_number, outcome, next_frame_index, pull.missing()};
+        return Outcome::Failed;
+    return phase.stated().value_or(Outcome::Cancelled);
 }
 wire::StreamMessage Pub::stream_message() const
 {
@@ -373,13 +361,12 @@ void Pub::send_control(std::uint32_t row_index, OpKind kind, std::uint8_t messag
 void Pub::send_end(std::uint32_t row_index)
 {
     auto &row = rows[row_index];
-    wire::EndMessage end_message{
-        row.session,
-        row.ring.sent,
-        next_frame_index,
-        row.reason,
-        row.pull ? pull.missing() : 0,
-        std::uint8_t(ended_message().outcome.value_or(Outcome::Cancelled))};
+    wire::EndMessage end_message{row.session,
+                                 row.ring.sent,
+                                 next_frame_index,
+                                 row.reason,
+                                 row.pull ? pull.missing() : 0,
+                                 std::uint8_t(outcome())};
     auto encoded = wire::encode(end_message);
     send_control(row_index, OpKind::End, wire::End, encoded);
     UCX_TRACE(EndOut, row.session, row.ring.sent);

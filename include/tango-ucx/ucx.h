@@ -98,22 +98,6 @@ struct Health
     std::string transport, failure;
     Topology topology; // sampled on the progress thread, at setup and once a second
 };
-// A publisher instance's beginning and end, as its progress thread sees them. Begun: the instance
-// answers Open, before the device can start it; the document is its UcxStream. Ended: the
-// instance has ended and no session is owed an End, or it was quarantined; the document is
-// its UcxEnded. One instance gives one of each, Begun first.
-struct InstanceEvent
-{
-    enum class Kind : std::uint8_t
-    {
-        Begun,
-        Ended
-    };
-    Kind kind = Kind::Begun;
-    std::uint64_t instance_id = 0, instance_number = 0;
-    std::string document;
-};
-
 class Publisher;
 class Batch;
 class GpuView;
@@ -128,7 +112,6 @@ class PendingSubscription;
 std::string handle(Publisher &, std::string_view);
 std::string ucx_stream(const Publisher &);
 std::string ucx_sessions(const Publisher &);
-std::string ucx_ended(const Publisher &);
 // A GPU batch's one hold: when its last copy ends, the batch's event is recorded on the stream.
 std::shared_ptr<void> begin_gpu_view(const Batch &, GpuStream);
 const void *gpu_payload(const Batch &, std::size_t);
@@ -203,11 +186,6 @@ class Publisher
     // whatever the device stated. Each session's End carries the outcome, and a session that
     // received all that was published ends with it.
     void finish(Outcome = Outcome::End);
-    // Calls `f` on the publisher's thread for each instance's Begun and Ended. Like publish_from's
-    // `done`, it must be short and must not call the publisher: it only queues. Replaces the
-    // earlier `f`; an empty one stops the calls, and once this returns the earlier `f` is not
-    // running and is not called again.
-    void on_instance(std::function<void(const InstanceEvent &)> f);
     Health health() const;
     Description description() const; // the active instance's; throws when there is none
     // The active instance's lent ring: its buffers, each as large as a source slot, back to back,
@@ -221,7 +199,6 @@ class Publisher
     friend std::string transport::handle(Publisher &, std::string_view);
     friend std::string transport::ucx_stream(const Publisher &);
     friend std::string transport::ucx_sessions(const Publisher &);
-    friend std::string transport::ucx_ended(const Publisher &);
     std::shared_ptr<transport::Engine> p_;
 };
 

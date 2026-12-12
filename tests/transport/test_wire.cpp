@@ -85,7 +85,7 @@ void sweep(const Bytes &good, const Round &round)
 TEST_CASE("control documents match their golden JSON and round-trip")
 {
     auto open = wire::format(golden_open());
-    CHECK(open == R"({"interface":"tango-ucx-open/0.1","session":7340032917504811,)"
+    CHECK(open == R"({"interface":"tango-ucx-open/0.2","session":7340032917504811,)"
                   R"("instance_id":12648430,"depth":256,"batch":16,"min_interval_ns":0,)"
                   R"("delivery":"every","gpu":false,"label":"archiver","address":"0a3fff"})");
     wire::Request r;
@@ -94,7 +94,7 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     CHECK(wire::format(*r.open) == open);
 
     auto close = wire::format(wire::CloseMessage{42});
-    CHECK(close == R"({"interface":"tango-ucx-close/0.1","session":42})");
+    CHECK(close == R"({"interface":"tango-ucx-close/0.2","session":42})");
     REQUIRE(wire::parse(close, r) == wire::Ok);
     CHECK_FALSE(r.open);
     CHECK(r.close.session == 42);
@@ -104,9 +104,9 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     accepted.address[0] = std::byte{0x7c};
     accepted.address[1] = std::byte{0x01};
     CHECK(wire::format(accepted) ==
-          R"({"interface":"tango-ucx-reply/0.1","status":"ok","address":"7c01"})");
+          R"({"interface":"tango-ucx-reply/0.2","status":"ok","address":"7c01"})");
     CHECK(wire::format(wire::Reply{wire::EveryRefused}) ==
-          R"({"interface":"tango-ucx-reply/0.1","status":"every-refused"})");
+          R"({"interface":"tango-ucx-reply/0.2","status":"every-refused"})");
     wire::Reply back;
     REQUIRE(wire::parse(wire::format(accepted), back));
     CHECK(back.status == wire::Ok);
@@ -124,11 +124,11 @@ TEST_CASE("before 1.0 readers accept only their own version, and unknown keys")
     auto open = wire::format(golden_open());
     CHECK(status_of(replace(open, R"("gpu":false)", R"("gpu":false,"later":{"x":[1,2]})")) ==
           wire::Ok);
-    for(auto other : {"open/0.2", "open/0.0", "open/1.0", "open/3.1"})
-        CHECK(status_of(replace(open, "open/0.1", other)) == wire::Version);
+    for(auto other : {"open/0.1", "open/0.3", "open/1.0", "open/3.2"})
+        CHECK(status_of(replace(open, "open/0.2", other)) == wire::Version);
     wire::Reply reply;
-    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.2","status":"ok"})", reply));
-    REQUIRE(wire::parse(R"({"interface":"tango-ucx-reply/0.1","status":"busy","hint":1})", reply));
+    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.1","status":"ok"})", reply));
+    REQUIRE(wire::parse(R"({"interface":"tango-ucx-reply/0.2","status":"busy","hint":1})", reply));
     CHECK(reply.status == wire::Busy);
 }
 
@@ -142,8 +142,8 @@ TEST_CASE("malformed control documents are refused")
                            std::string("[]"),
                            std::string("null"),
                            std::string(R"({"session":1})"),
-                           replace(open, "open/0.1", "open/0"),
-                           replace(open, "open/0.1", "open/x.0"),
+                           replace(open, "open/0.2", "open/0"),
+                           replace(open, "open/0.2", "open/x.0"),
                            replace(open, "tango-ucx-open", "tango-ucx-other"),
                            replace(open, "7340032917504811", "0"),
                            replace(open, "7340032917504811", "-1"),
@@ -163,10 +163,10 @@ TEST_CASE("malformed control documents are refused")
                            wire::format(wire::CloseMessage{0})})
         CHECK(status_of(bad) == wire::Malformed);
     wire::Reply reply;
-    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.1","status":"fine"})", reply));
+    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.2","status":"fine"})", reply));
     CHECK_FALSE(
-        wire::parse(R"({"interface":"tango-ucx-reply/0.1","status":"ok","address":"7"})", reply));
-    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-open/0.1","status":"ok"})", reply));
+        wire::parse(R"({"interface":"tango-ucx-reply/0.2","status":"ok","address":"7"})", reply));
+    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-open/0.2","status":"ok"})", reply));
 }
 
 TEST_CASE("the UcxStream document matches its golden JSON, carries an application text unchanged, "
@@ -174,7 +174,7 @@ TEST_CASE("the UcxStream document matches its golden JSON, carries an applicatio
 {
     wire::StreamMessage m{12648430, {Element::U16, {2048, 1024}, 16, "[('t','<f8')]"}, true, 8, 3};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.2","instance_id":12648430,)"
                  R"("instance_number":3,"element":"u16",)"
                  R"("shape":[2048,1024],"field_bytes":16,"field_dtype":"[('t','<f8')]",)"
                  R"("allow_every":true,"max_sessions":8})");
@@ -198,8 +198,8 @@ TEST_CASE("the UcxStream document matches its golden JSON, carries an applicatio
     CHECK(back.instance_number == 0);
     CHECK(status(replace(doc, R"("instance_number":3)", R"("instance_number":"3")")) ==
           wire::Malformed);
-    CHECK(status(replace(doc, "0.1", "0.2")) == wire::Version);
-    CHECK_THROWS(transport::parse_ucx_stream(replace(doc, "0.1", "1.0")));
+    CHECK(status(replace(doc, "0.2", "0.1")) == wire::Version);
+    CHECK_THROWS(transport::parse_ucx_stream(replace(doc, "0.2", "1.0")));
     for(auto key :
         {"instance_id", "element", "field_bytes", "field_dtype", "allow_every", "max_sessions"})
         CHECK(status(without(doc, key)) == wire::Malformed);
@@ -246,7 +246,7 @@ TEST_CASE("an opaque stream's UcxStream has a maximum and no shape, and its Open
 {
     wire::StreamMessage m{12648430, {Element::Bytes, {}, 8, "<u8", 9ull << 20}, true, 8};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.1","instance_id":12648430,)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.2","instance_id":12648430,)"
                  R"("instance_number":0,"element":"bytes",)"
                  R"("max_payload_bytes":9437184,"field_bytes":8,"field_dtype":"<u8",)"
                  R"("allow_every":true,"max_sessions":8})");

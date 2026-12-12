@@ -18,9 +18,7 @@ namespace
 using json = nlohmann::ordered_json;
 constexpr std::string_view k_open = "tango-ucx-open", k_close = "tango-ucx-close",
                            k_reply = "tango-ucx-reply", k_stream = "tango-ucx-stream",
-                           k_sessions = "tango-ucx-sessions", k_ended = "tango-ucx-ended";
-// By Outcome, from End.
-constexpr std::array<std::string_view, 3> k_outcome_names{"end", "failed", "cancelled"};
+                           k_sessions = "tango-ucx-sessions";
 constexpr std::array<std::string_view, 11> k_element_names{
     "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "bytes"};
 constexpr std::array<std::string_view, 13> k_status_names{
@@ -242,16 +240,6 @@ std::string format(const SessionsMessage &m)
                  {"missing", m.missing},
                  {"sessions", std::move(sessions)}});
 }
-std::string format(const EndedMessage &m)
-{
-    json j = {{"interface", interface(k_ended)},
-              {"instance_id", m.instance_id},
-              {"instance_number", m.instance_number}};
-    if(m.outcome)
-        j["outcome"] = k_outcome_names.at(std::size_t(*m.outcome) - std::size_t(Outcome::End));
-    j.update({{"frames", m.frames}, {"missing", m.missing}});
-    return dump(j);
-}
 std::string format(const Topology &topology)
 {
     auto devices = json::array();
@@ -308,31 +296,6 @@ Status parse(std::string_view doc, StreamMessage &m)
     m.description.field_dtype = dtype;
     m.description.application_text = text;
     m.max_sessions = std::uint32_t(sessions);
-    return Ok;
-}
-Status parse(std::string_view doc, EndedMessage &m)
-{
-    auto j = parse_json(doc);
-    std::string_view name, outcome;
-    if(auto st = check_interface(j, name); st != Ok)
-        return st;
-    m = {};
-    constexpr auto max64 = std::numeric_limits<std::uint64_t>::max();
-    bool ok = name == k_ended && unsigned_key(j, "instance_id", max64, m.instance_id) &&
-              unsigned_key(j, "instance_number", max64, m.instance_number) &&
-              unsigned_key(j, "frames", max64, m.frames) &&
-              unsigned_key(j, "missing", max64, m.missing);
-    // Only an instance that has ended has an outcome.
-    if(!ok || j.contains("outcome") != (m.instance_id != 0))
-        return Malformed;
-    if(m.instance_id)
-    {
-        auto o = std::ranges::find(k_outcome_names,
-                                   string_key(j, "outcome", 16, outcome) ? outcome : "");
-        if(o == k_outcome_names.end())
-            return Malformed;
-        m.outcome = Outcome(std::size_t(Outcome::End) + std::size_t(o - k_outcome_names.begin()));
-    }
     return Ok;
 }
 Status parse(std::string_view doc, Request &r)

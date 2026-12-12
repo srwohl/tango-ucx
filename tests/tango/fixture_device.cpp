@@ -199,8 +199,8 @@ class DeviceClass : public Tango::DeviceClass
                                                d.prepare(n);
                                                return c.insert();
                                            }));
-        // Ends the publisher instance early: its sessions that received every frame published,
-        // and UcxEnded, say cancelled.
+        // Ends the publisher instance early: its sessions that received every frame published
+        // say cancelled.
         command_list.push_back(new Command("Stop", Tango::DEV_VOID, Tango::DEV_VOID,
                                            [](Command &c, Device &d, const CORBA::Any &)
                                            {

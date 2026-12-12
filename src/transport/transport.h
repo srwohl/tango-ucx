@@ -27,8 +27,6 @@ std::string handle(Publisher &, std::string_view document);
 std::string ucx_stream(const Publisher &);
 // The UcxSessions document: the sessions of the last Health sample.
 std::string ucx_sessions(const Publisher &);
-// The UcxEnded document: the latest instance to end for its followers.
-std::string ucx_ended(const Publisher &);
 // The UcxTopology document: the publisher's last progress-thread topology sample.
 std::string ucx_topology(const Publisher &);
 // "tango-ucx/0 open" -> 0; -1 when the description is not a UCX command marker.

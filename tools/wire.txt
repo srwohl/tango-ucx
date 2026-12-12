@@ -1,7 +1,7 @@
 # The wire of tango-ucx, as tools/check.py checks it against src/transport/wire.cpp.
 #
-# 0.1 is being worked on until its release (docs/roadmap.md): an entry may still change. Until
-# 1.0 a reader accepts only its own version. From 1.0 these rules hold, after protobuf's:
+# Until 1.0 an entry may still change, every change bumps the minor, and a reader accepts only its
+# own version. From 1.0 these rules hold, after protobuf's:
 #   - an entry is never renamed, retyped, moved or given another meaning;
 #   - a new key is optional, and its absence means what it meant before the key existed;
 #   - a new binary field goes at the end of its message; readers ignore bytes they do not know;
@@ -9,7 +9,7 @@
 #   - a removed entry becomes `retired` and its name is never used again.
 #
 # key <document> <name> <type>             a JSON key; documents: open close reply stream
-#                                          sessions (sessions.row: each entry of "sessions") ended
+#                                          sessions (sessions.row: each entry of "sessions")
 #                                          topology (topology.device: each network device)
 # enum <name> <value>                      sent by name, never by number
 # field <message> <offset> <name> <type>   a little-endian data-plane field; `reserved` is
@@ -65,13 +65,6 @@ key sessions.row transfer_max_us u64
 key sessions.row transport string
 key sessions.row passes u64
 
-key ended interface string
-key ended instance_id u64
-key ended instance_number u64
-key ended outcome enum:outcome             # absent while instance_id is 0
-key ended frames u64
-key ended missing u64
-
 key topology cpu i32
 key topology numa_node i32
 key topology ring_numa_node i32
@@ -97,9 +90,6 @@ enum element i64
 enum element f32
 enum element f64
 enum element bytes
-enum outcome end
-enum outcome failed
-enum outcome cancelled
 enum status ok
 enum status malformed
 enum status version

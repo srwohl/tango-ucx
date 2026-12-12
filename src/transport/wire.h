@@ -13,11 +13,11 @@
 
 namespace TangoUcx::wire
 {
-// 0.1 is being worked on until its release, and may still change. Until 1.0 any
-// version may break the wire, so a document is accepted only at exactly this version. From 1.0,
-// a minor only adds keys and any minor of the same major is accepted.
+// Until 1.0 every change to the wire bumps the minor, and a document is accepted only at exactly
+// this version, so builds that differ refuse each other instead of misreading. From 1.0, a minor
+// only adds keys and any minor of the same major is accepted.
 inline constexpr std::uint8_t k_major = 0;
-inline constexpr std::uint8_t k_minor = 1;
+inline constexpr std::uint8_t k_minor = 2;
 inline constexpr std::size_t k_max_document = 16 * 1024;
 // An application text of this many bytes fits a document even when every byte is escaped.
 inline constexpr std::size_t k_max_text = 2048;
@@ -130,27 +130,15 @@ struct SessionsMessage
     std::uint64_t missing = 0; // the frames no puller of the set received
 };
 
-// The UcxEnded attribute: the latest publisher instance to end, once no session is owed an End.
-// Before any has ended, instance_id is 0 and there is no outcome.
-struct EndedMessage
-{
-    std::uint64_t instance_id = 0, instance_number = 0;
-    std::optional<Outcome> outcome;
-    std::uint64_t frames = 0;  // published by the instance
-    std::uint64_t missing = 0; // that no puller of its set received
-};
-
 std::string format(const OpenMessage &);
 std::string format(const CloseMessage &);
 std::string format(const Reply &);
 std::string format(const StreamMessage &);
 std::string format(const SessionsMessage &);
-std::string format(const EndedMessage &);
 std::string format(const Topology &);
 Status parse(std::string_view, Request &);
 bool parse(std::string_view, Reply &);
 Status parse(std::string_view, StreamMessage &);
-Status parse(std::string_view, EndedMessage &);
 // Whether UcxStream carries a text unchanged. It must be UTF-8 and no longer than k_max_text.
 bool valid_text(std::string_view);
 std::string_view status_name(Status);
@@ -180,8 +168,8 @@ struct CreditMessage
 };
 // The reason is byte 24 and the instance's outcome byte 25; the six bytes after them are
 // reserved: zero when sent, ignored when read. `missing` is a set's, the frames no puller
-// received: 0 in every End but a puller's. `outcome` is the instance's as its End is sent, as the
-// device stated it (Ended's, in UcxEnded): 0 when none is stated.
+// received: 0 in every End but a puller's. `outcome` is the instance's as its End is sent:
+// 0 when none is stated.
 struct EndMessage
 {
     std::uint64_t session = 0, sequences = 0, frames = 0;

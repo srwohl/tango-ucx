@@ -19,8 +19,9 @@ band of rows, a rectangle, or the records alone. That is what makes adoption obv
 device serves a saver taking everything, a viewer taking one band, and analysis taking a
 region of interest, each moving only its own bytes.
 
-Until the release the wire stays 0.1 and may still change (`tools/wire.txt`). The rules that
-keep it compatible across versions apply from 1.0.
+Until 1.0 the wire may still change (`tools/wire.txt`), and each change bumps its minor, so
+builds that differ refuse each other. The rules that keep it compatible across versions apply
+from 1.0.
 
 ## 2. Frames made of parts
 

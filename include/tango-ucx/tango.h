@@ -24,11 +24,10 @@ namespace TangoUcx
 {
 // <prefix>Open and <prefix>Close; subscribers find them by the markers in their type descriptions.
 void install_ucx_commands(std::vector<Tango::Command *> &, std::string_view prefix = "Ucx");
-// UcxStream and UcxEnded among them, which push change events as each instance begins and ends.
+// UcxStream, which subscribers read, and the diagnostics. None pushes events: clients poll.
 void install_ucx_attributes(std::vector<Tango::Attr *> &);
-// Also pushes the publisher's Begun and Ended, from a thread of its own, as change events.
 void attach_publisher(Tango::DeviceImpl &, Publisher &);
-// Returns once no UCX command or attribute read is inside the publisher, and no event is pushed.
+// Returns once no UCX command or attribute read is inside the publisher.
 void detach_publisher(Tango::DeviceImpl &);
 // Finds the UCX commands, reads UcxStream, opens a session and waits for the publisher's Ready.
 Subscription every(Tango::DeviceProxy &, SubscriptionOptions = {});

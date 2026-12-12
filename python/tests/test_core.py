@@ -12,7 +12,7 @@ from tango_ucx import _core
 def ucx_stream():
     return json.dumps(
         {
-            "interface": "tango-ucx-stream/0.1",
+            "interface": "tango-ucx-stream/0.2",
             "instance_id": 12648430,
             "element": "u16",
             "shape": [4, 8],
@@ -33,13 +33,13 @@ def test_start_calls_the_python_closer_after_an_accepted_open_cannot_reach_ready
         calls.append((json.loads(document), remaining_seconds))
         return True
 
-    reply = '{"interface":"tango-ucx-reply/0.1","status":"ok"}'
+    reply = '{"interface":"tango-ucx-reply/0.2","status":"ok"}'
     with pytest.raises(RuntimeError, match="endpoint"):
         pending.start(reply, closer, 0.5)
 
     assert len(calls) == 1
     assert calls[0][0] == {
-        "interface": "tango-ucx-close/0.1",
+        "interface": "tango-ucx-close/0.2",
         "session": session,
     }
     assert calls[0][1] > 0
