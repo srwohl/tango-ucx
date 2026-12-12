@@ -266,6 +266,16 @@ are the selection of what was published.
 
 - **A puller that dies or closes** still loses what was in its ring; one that leaves loses
   nothing.
+- **A hung device server holds `close` and `next` past their deadlines.** A server that stays
+  connected but does not answer, such as one stuck in a hardware call under Tango's default
+  serial model, a host that lost power, or a network partition, makes each Tango read wait for
+  cppTango's retries: about twice the proxy's timeout plus 3 s. Between series, an every
+  subscription that follows reads UcxStream on its own thread, and `close` waits for that read:
+  12 s with Tango's default 3 s timeout, 26 s with 10 s. A pull or latest subscription's `next`
+  reads on the caller's thread: 9 s and 23 s. Any `close` takes 3.4 s against such a server,
+  following or not. Nothing is lost and nothing leaks. The fix is to stop waiting for the read:
+  the thread keeps its own share of the following state and exits once its read returns. It
+  fits step 8 of ADR 0009, the one endpoint teardown. `test_tango "[.hang]"` measures it.
 - **The arena's NUMA node** is wherever its helper thread runs (`TODO(numa)` in
   `src/transport/engine.cpp`).
 - **Event detectors at their full rate** have not been measured through the packed ring.
