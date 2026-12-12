@@ -145,7 +145,7 @@ def test_nodb_subscription_exposes_readonly_views_that_outlive_close(server):
     import tango
 
     proxy = tango.DeviceProxy(server[1])
-    subscription = tango_ucx.every(proxy, batch=4, max_wait=0.5)
+    subscription = tango_ucx.subscribe(proxy, batch=4, max_wait=0.5)
     assert proxy.command_inout("Publish", 4) == 4
 
     expected = np.arange(4, dtype=np.uint8)
@@ -203,7 +203,7 @@ def test_nodb_subscription_exposes_readonly_views_that_outlive_close(server):
 def test_nodb_every_iterates_each_frame_in_order_then_stops_at_end(server):
     import tango
 
-    with tango_ucx.every(server[1], batch=8, max_wait=0.05) as subscription:
+    with tango_ucx.subscribe(server[1], batch=8, max_wait=0.05) as subscription:
         tango.DeviceProxy(server[1]).command_inout("Start", 100)
         assert _indices(subscription) == list(range(100))
         assert subscription.outcome == "end"
@@ -219,11 +219,14 @@ def test_nodb_every_iterates_each_frame_in_order_then_stops_at_end(server):
 def test_nodb_pullers_share_the_frames_a_range_at_a_time_and_stop_at_end(server):
     import tango
 
-    pullers = [tango_ucx.pull(server[1], 16, batch=8, max_wait=0.05) for _ in range(2)]
+    pullers = [
+        tango_ucx.subscribe(server[1], delivery=tango_ucx.Delivery.PULL, range=16, batch=8, max_wait=0.05)
+        for _ in range(2)
+    ]
     with pytest.raises(RuntimeError, match="range"):
-        tango_ucx.pull(server[1], 12, batch=8)  # not whole batches
+        tango_ucx.subscribe(server[1], delivery=tango_ucx.Delivery.PULL, range=12, batch=8)  # not whole batches
     with pytest.raises(ValueError, match="range"):
-        tango_ucx.pull(server[1], 0)
+        tango_ucx.subscribe(server[1], delivery=tango_ucx.Delivery.PULL, range=0)
     tango.DeviceProxy(server[1]).command_inout("Start", 100)
     indices = [_indices(puller) for puller in pullers]
     assert sorted(indices[0] + indices[1]) == list(range(100))
@@ -238,7 +241,10 @@ def test_nodb_pullers_share_the_frames_a_range_at_a_time_and_stop_at_end(server)
 def test_nodb_a_puller_that_leaves_frames_unread_fails_the_other_with_the_count(server):
     import tango
 
-    leaving, staying = (tango_ucx.pull(server[1], 4, batch=4, max_wait=0.05) for _ in range(2))
+    leaving, staying = (
+        tango_ucx.subscribe(server[1], delivery=tango_ucx.Delivery.PULL, range=4, batch=4, max_wait=0.05)
+        for _ in range(2)
+    )
     proxy = tango.DeviceProxy(server[1])
     assert proxy.command_inout("Publish", 8) == 8  # a range each
     deadline = time.monotonic() + 10
@@ -256,7 +262,7 @@ def test_nodb_a_puller_that_leaves_frames_unread_fails_the_other_with_the_count(
 def test_nodb_latest_delivers_increasing_frames_then_stops_at_end(server):
     import tango
 
-    with tango_ucx.latest(server[1]) as subscription:
+    with tango_ucx.subscribe(server[1], delivery=tango_ucx.Delivery.LATEST) as subscription:
         tango.DeviceProxy(server[1]).command_inout("Start", 2000)
         indices = _indices(subscription)
         assert indices and indices == sorted(set(indices)) and indices[-1] < 2000
@@ -267,7 +273,7 @@ def test_nodb_latest_delivers_increasing_frames_then_stops_at_end(server):
 def test_nodb_async_iteration_waits_on_the_fd_and_wakes_for_frames_and_end(server):
     import tango
 
-    subscription = tango_ucx.every(server[1], batch=4, max_wait=0.05)
+    subscription = tango_ucx.subscribe(server[1], batch=4, max_wait=0.05)
     calls = 0
     read = subscription.read
 
@@ -299,7 +305,7 @@ def test_nodb_iteration_raises_failed_when_the_device_server_dies(server):
     import tango
 
     pid, device_name = server
-    subscription = tango_ucx.every(device_name)
+    subscription = tango_ucx.subscribe(device_name)
     tango.DeviceProxy(device_name).command_inout("Start", 1_000_000_000)
     indices = []
     killed = False

@@ -142,7 +142,7 @@ headers.
 | `transport/topology.cpp` | CPU pinning (`ProgressCore`) and topology reports |
 | `transport/idle.h` | How a loop with no work waits (`TANGO_UCX_IDLE`) |
 | `tango/device.cpp` | The device side, with the UCX commands and attributes |
-| `tango/subscribe.cpp` | The C++ subscriber side, with `every`, `latest` and `pull` |
+| `tango/subscribe.cpp` | The C++ subscriber side, with `subscribe` |
 
 **Suggested reading order.** Read `ucx.h` first. Then read `publisher.h` from top to bottom.
 Then read `Engine::run` in `engine.cpp`. Last, read `Pub::grant_pass` and `Pub::route_next` in

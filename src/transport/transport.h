@@ -46,15 +46,13 @@ class PendingSubscription
     Subscription start(std::string_view open_reply, Deadline, Closer) &&;
 
   private:
-    friend PendingSubscription prepare(const Offer &, bool, SubscriptionOptions, std::uint32_t);
+    friend PendingSubscription prepare(const Offer &, SubscriptionOptions);
     struct Impl;
     explicit PendingSubscription(std::unique_ptr<Impl>);
     std::unique_ptr<Impl> p_;
 };
 
-// A range of frames makes it a puller: whole batches, and no more than its ring's depth.
-PendingSubscription prepare(const Offer &, bool every, SubscriptionOptions = {},
-                            std::uint32_t range = 0);
+PendingSubscription prepare(const Offer &, SubscriptionOptions = {});
 
 // The GPU runtime's interface lives in testing.h, where a test registers a fake.
 using testing::Allocation;

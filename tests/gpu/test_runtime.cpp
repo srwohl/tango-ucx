@@ -151,7 +151,7 @@ TEST_CASE("a source event rejected by CUDA fails publishing and quarantines its 
         limits.gpu = 0;
         Publisher publisher({Element::U8, {128}}, limits);
         auto deadline = [] { return Deadline::clock::now() + std::chrono::seconds(5); };
-        auto sub = testing::subscribe(publisher, testing::Delivery::Every);
+        auto sub = testing::subscribe(publisher);
         publisher.ucx_start();
         auto slot = publisher.acquire(deadline());
         REQUIRE(slot);

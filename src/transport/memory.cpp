@@ -191,13 +191,17 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
     return p;
 }
 
-SubscriptionPlan plan_subscription(const Offer &o, bool every, const SubscriptionOptions &options,
+SubscriptionPlan plan_subscription(const Offer &o, const SubscriptionOptions &options,
                                    std::uint32_t request)
 {
     SubscriptionPlan p;
     p.sizes = sizes_of(o.description);
-    if(every && !o.limits.allow_every)
-        throw std::invalid_argument("publisher refuses every subscriptions");
+    bool holds_device = wire::holds_device(options.delivery);
+    if((options.delivery == Delivery::Pull) != (options.range > 0))
+        throw std::invalid_argument("a puller takes a range of at least one frame, and no other "
+                                    "delivery takes a range");
+    if(holds_device && !o.limits.allow_every)
+        throw std::invalid_argument("publisher refuses every and pull subscriptions");
     if(request > 1024)
         throw std::invalid_argument("UCX request is larger than 1 KiB");
     if(options.batch < 1)
@@ -211,7 +215,7 @@ SubscriptionPlan plan_subscription(const Offer &o, bool every, const Subscriptio
         throw std::invalid_argument("GPU receive needs a GPU runtime: link tango-ucx-cuda");
     p.gpu = options.gpu >= 0;
     p.event_gpu = p.gpu ? options.gpu : options.pinned;
-    if(!(options.max_rate >= 0) || (every && options.max_rate > 0))
+    if(!(options.max_rate >= 0) || (holds_device && options.max_rate > 0))
         throw std::invalid_argument("max_rate must be 0 or more, and applies to latest only");
     p.batch_size = options.batch;
     p.max_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(options.max_wait).count();

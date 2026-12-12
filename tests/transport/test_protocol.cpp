@@ -70,7 +70,7 @@ struct FakePublisher
     Subscription sub;
     FakePublisher()
     {
-        auto pending = transport::prepare({description(), limits(), 7}, true, options());
+        auto pending = transport::prepare({description(), limits(), 7}, options());
         auto reply = peer.accept(pending.open_message());
         sub = std::move(pending).start(reply, in(), {});
     }
@@ -96,8 +96,7 @@ struct OpaqueFake
     std::uint64_t ring = 0;
     OpaqueFake()
     {
-        auto pending =
-            transport::prepare({test::opaque_description(), limits(), 7}, true, options());
+        auto pending = transport::prepare({test::opaque_description(), limits(), 7}, options());
         wire::Request r;
         REQUIRE(wire::parse(pending.open_message(), r) == wire::Ok);
         ring = r.open->ring_bytes;
@@ -190,7 +189,7 @@ TEST_CASE("a start that fails after an accepted Open closes the session the Open
 {
     Publisher publisher(description(), limits(1)); // one session row
     auto pending = transport::prepare(transport::parse_ucx_stream(transport::ucx_stream(publisher)),
-                                      true, options());
+                                      options());
     wire::Reply reply;
     REQUIRE(wire::parse(transport::handle(publisher, pending.open_message()), reply));
     REQUIRE(reply.status == wire::Ok);
@@ -199,7 +198,7 @@ TEST_CASE("a start that fails after an accepted Open closes the session the Open
     CHECK_THROWS(std::move(pending).start(wire::format(reply), in(), closes.closer(&publisher)));
     CHECK(closes.sessions.size() == 1);
     // refused with no-session if the row were kept
-    auto sub = testing::subscribe(publisher, testing::Delivery::Every, options());
+    auto sub = testing::subscribe(publisher, options());
     publish_one(publisher);
     CHECK(sub.read(in()));
 }
@@ -207,7 +206,7 @@ TEST_CASE("a start that fails after an accepted Open closes the session the Open
 TEST_CASE("a start with no Ready by its deadline sends Close for its session")
 {
     test::RawPeer peer; // answers the Open but never sends Ready
-    auto pending = transport::prepare({description(), limits(), 7}, true, options());
+    auto pending = transport::prepare({description(), limits(), 7}, options());
     wire::Request open;
     REQUIRE(wire::parse(pending.open_message(), open) == wire::Ok);
     wire::Reply reply{wire::Ok};
@@ -337,7 +336,7 @@ TEST_CASE("a latest session whose send never completes holds a copy, not the sou
           "device and an every subscriber go on, and later frames skip it")
 {
     Publisher publisher(test::opaque_description(1 << 20), limits(2, 16ull << 20));
-    auto every = testing::subscribe(publisher, testing::Delivery::Every, options());
+    auto every = testing::subscribe(publisher, options());
     test::RawPeer viewer; // a viewer on a slow link: it stops progressing once it is Ready
     REQUIRE(viewer.open(publisher, false, 4, 4 * (1ull << 20)) == wire::Ok);
     REQUIRE(viewer.progress_until([&] { return viewer.count(wire::Ready) == 1; }));

@@ -13,7 +13,6 @@
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
-using testing::Delivery;
 
 namespace
 {
@@ -25,7 +24,8 @@ Deadline quiet()
 Subscription join(Publisher &publisher, Delivery delivery,
                   SubscriptionOptions options = test::small_options())
 {
-    return testing::subscribe(publisher, delivery, std::move(options));
+    options.delivery = delivery;
+    return testing::subscribe(publisher, std::move(options));
 }
 std::string status(Publisher &publisher, const nlohmann::json &document)
 {
@@ -107,7 +107,7 @@ TEST_CASE("a refused UCX command gets a status, not an exception")
     limits.allow_every = false;
     Publisher publisher(test::small_description(), limits);
     auto pending =
-        testing::prepare(testing::ucx_stream(publisher), Delivery::Latest, test::small_options());
+        testing::prepare(testing::ucx_stream(publisher), test::small_options(Delivery::Latest));
     auto open = nlohmann::json::parse(pending.open_message());
     auto version = open.at("interface").get<std::string>();
     version = version.substr(version.find('/'));
@@ -146,10 +146,10 @@ TEST_CASE("a pull Open is refused after the start, where every is refused, and w
           "is not whole batches, exceeds its ring or differs from the set's")
 {
     constexpr std::uint32_t batch = 4, range = 8;
-    auto options = test::small_options();
+    auto options = test::small_options(Delivery::Pull, range);
     options.batch = batch;
     Publisher publisher(test::small_description(), test::small_limits(3));
-    auto pending = testing::prepare(testing::ucx_stream(publisher), Delivery::Pull, options, range);
+    auto pending = testing::prepare(testing::ucx_stream(publisher), options);
     auto open = nlohmann::json::parse(pending.open_message());
     auto changed = [&](Publisher &to, auto change)
     {
@@ -177,7 +177,7 @@ TEST_CASE("a pull Open is refused after the start, where every is refused, and w
     limits.allow_every = false;
     Publisher refusing(test::small_description(), limits);
     CHECK(changed(refusing, [](auto &) {}) == "every-refused");
-    CHECK_THROWS(testing::prepare(testing::ucx_stream(refusing), Delivery::Pull, options, range));
+    CHECK_THROWS(testing::prepare(testing::ucx_stream(refusing), options));
 }
 
 TEST_CASE("no slot is granted before ucx_start, and no every Open is accepted after it")
@@ -329,8 +329,7 @@ TEST_CASE("an every Open that races ucx_start is refused, or gets every frame fr
     for(int round = 0; round < 12; ++round)
     {
         Publisher publisher(test::small_description(), test::small_limits(1));
-        auto pending = testing::prepare(testing::ucx_stream(publisher), Delivery::Every,
-                                        test::small_options());
+        auto pending = testing::prepare(testing::ucx_stream(publisher), test::small_options());
         std::jthread device( // starts and publishes at once, while the Open is on its way
             [&]
             {

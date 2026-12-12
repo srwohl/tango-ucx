@@ -9,6 +9,6 @@ class Failed(Exception):
         self.last_index = last_index
 
 
-from .subscription import Batch, GpuView, Subscription, every, latest, pull
+from .subscription import Batch, Delivery, GpuView, Subscription, subscribe
 
-__all__ = ["Batch", "Failed", "GpuView", "Subscription", "every", "latest", "pull"]
+__all__ = ["Batch", "Delivery", "Failed", "GpuView", "Subscription", "subscribe"]

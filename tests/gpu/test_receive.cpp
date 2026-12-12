@@ -102,7 +102,7 @@ struct DeviceBuffer
 };
 Subscription every(Publisher &publisher, SubscriptionOptions options = test::small_options())
 {
-    return testing::subscribe(publisher, Delivery::Every, std::move(options));
+    return testing::subscribe(publisher, std::move(options));
 }
 auto filled(std::byte value)
 {
@@ -228,15 +228,15 @@ TEST_CASE("a GPU that does not exist is refused")
     Publisher publisher({Element::U8, {1}}, test::small_limits());
     SubscriptionOptions options;
     REQUIRE(cudaGetDeviceCount(&options.gpu) == cudaSuccess);
-    CHECK_THROWS_WITH(testing::prepare(testing::ucx_stream(publisher), Delivery::Every, options),
+    CHECK_THROWS_WITH(testing::prepare(testing::ucx_stream(publisher), options),
                       ContainsSubstring("cudaSetDevice"));
 }
 
 TEST_CASE("a frame that arrives eager on a GPU subscription is refused")
 {
     test::RawPeer peer; // plays a publisher that does not force rendezvous
-    auto pending = transport::prepare({test::small_description(), test::small_limits(), 7}, true,
-                                      gpu_options());
+    auto pending =
+        transport::prepare({test::small_description(), test::small_limits(), 7}, gpu_options());
     auto sub = std::move(pending).start(peer.accept(pending.open_message()), test::deadline(), {});
     wire::FrameMessage f{peer.session, 0, 128, 0, 1};
     f.record_bytes = 8;
@@ -252,9 +252,11 @@ TEST_CASE("opaque GPU receive keeps packed frame offsets and lengths")
     auto delivery = GENERATE(0, 1, 2);
     Publisher publisher(test::opaque_description(), test::small_limits());
     auto options = gpu_options(2);
-    if(Delivery(delivery) == Delivery::Latest)
+    options.delivery = Delivery(delivery);
+    options.range = options.delivery == Delivery::Pull ? 2 : 0;
+    if(options.delivery == Delivery::Latest)
         options.max_rate = 1e6; // without one, an opaque latest viewer is paced and skips frame 2
-    auto sub = testing::subscribe(publisher, Delivery(delivery), options, delivery == 2 ? 2 : 0);
+    auto sub = testing::subscribe(publisher, options);
     REQUIRE(test::publish_opaque(publisher, 1, 7));
     REQUIRE(test::eventually(
         [&] { return sub.health().slots_held == 1 && publisher.health().transfer_mean_ns > 0; }));

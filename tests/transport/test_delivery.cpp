@@ -53,16 +53,19 @@ struct Reader
             });
     }
 };
-Subscription open(Publisher &publisher, testing::Delivery delivery, bool large)
+Subscription open(Publisher &publisher, Delivery delivery, bool large)
 {
     auto options = test::small_options();
     // A ring of a few dozen rows of small frames, which the longer runs wrap, or of 1 MiB frames
     // sent by rendezvous, whose End must wait for every send to complete.
     options.budget = large ? 24ull << 20 : 128ull << 10;
-    bool pull = delivery == testing::Delivery::Pull;
-    if(pull)
+    options.delivery = delivery;
+    if(delivery == Delivery::Pull)
+    {
         options.batch = k_batch;
-    return testing::subscribe(publisher, delivery, options, pull ? k_range : 0);
+        options.range = k_range;
+    }
+    return testing::subscribe(publisher, options);
 }
 } // namespace
 
@@ -90,11 +93,11 @@ TEST_CASE("every, latest and pull keep their promises when they share an instanc
     Publisher publisher(description, limits);
     std::deque<Reader> every, latest, pull; // deque: a started reader never moves
     for(int i = 0; i < everies; ++i)
-        every.emplace_back(open(publisher, testing::Delivery::Every, large)).start(false);
+        every.emplace_back(open(publisher, Delivery::Every, large)).start(false);
     for(int i = 0; i < latests; ++i)
-        latest.emplace_back(open(publisher, testing::Delivery::Latest, large)).start(false);
+        latest.emplace_back(open(publisher, Delivery::Latest, large)).start(false);
     for(int i = 0; i < pullers; ++i)
-        pull.emplace_back(open(publisher, testing::Delivery::Pull, large)).start(true);
+        pull.emplace_back(open(publisher, Delivery::Pull, large)).start(true);
 
     // Cancelled slots fall at random among the published frames, and use no frame index.
     std::vector<char> plan(std::size_t(frames + cancels), 0);

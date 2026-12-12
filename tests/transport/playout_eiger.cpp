@@ -84,10 +84,10 @@ Result play(const Config &config, bool sized)
     std::vector<Subscription> writers;
     for(std::uint32_t w = 0; w < k_writers; ++w)
     {
-        SubscriptionOptions o;
+        SubscriptionOptions o{.delivery = Delivery::Pull, .range = k_range};
         o.budget = 256ull << 20;
         o.max_wait = 1ms;
-        writers.push_back(testing::subscribe(publisher, testing::Delivery::Pull, o, k_range));
+        writers.push_back(testing::subscribe(publisher, o));
     }
     if(!publisher.ucx_start(k_writers, steady_clock::now() + 5s))
         throw std::runtime_error("the writers did not join");

@@ -69,7 +69,7 @@ TEST_CASE("a trace shows each frame from grant to release, in order")
     REQUIRE_FALSE(file.empty());
     const std::uint32_t frames = 8;
     Publisher publisher(test::small_description(), test::small_limits());
-    auto every = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    auto every = testing::subscribe(publisher, test::small_options());
     std::uint64_t instance =
         nlohmann::json::parse(testing::ucx_stream(publisher)).at("instance_id");
     for(std::uint32_t i = 0; i < frames; ++i)

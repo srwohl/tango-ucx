@@ -89,7 +89,7 @@ struct Archiver
                   try
                   {
                       auto proxy = device();
-                      auto sub = every(proxy, {.budget = budget, .batch = 4, .label = label});
+                      auto sub = subscribe(proxy, {.budget = budget, .batch = 4, .label = label});
                       for(auto until = in(30s);
                           !(outcome = sub.outcome()) && std::chrono::steady_clock::now() < until;)
                           if(auto batch = sub.read(in(1s)))
@@ -131,7 +131,7 @@ TEST_CASE("a subscriber finds renamed UCX commands by their markers")
         CHECK(by_name[name].out_type == Tango::DEV_STRING);
         CHECK(by_name[name].in_type_desc == marker);
     }
-    auto sub = every(proxy);
+    auto sub = subscribe(proxy);
     CHECK(sub.description().shape == std::vector<std::uint64_t>{4096});
     sub.close(in());
 }
@@ -139,8 +139,8 @@ TEST_CASE("a subscriber finds renamed UCX commands by their markers")
 TEST_CASE("every and latest subscriptions receive a device server's frames")
 {
     auto proxy = device();
-    auto all = every(proxy, {.batch = 4, .max_wait = 20ms});
-    auto newest = latest(proxy);
+    auto all = subscribe(proxy, {.batch = 4, .max_wait = 20ms});
+    auto newest = subscribe(proxy, {.delivery = Delivery::Latest});
     REQUIRE(publish(proxy, 12) == 12);
     std::uint64_t next = 0;
     while(next < 12)
@@ -168,9 +168,12 @@ TEST_CASE("every and latest subscriptions receive a device server's frames")
 TEST_CASE("the pullers of a device server's set share its frames, a range at a time")
 {
     auto proxy = device();
-    Subscription pullers[] = {pull(proxy, 8, {.batch = 4, .label = "a"}),
-                              pull(proxy, 8, {.batch = 4, .label = "b"})};
-    CHECK_THROWS(pull(proxy, 6, {.batch = 4})); // not whole batches: the status is `range`
+    Subscription pullers[] = {
+        subscribe(proxy, {.delivery = Delivery::Pull, .range = 8, .batch = 4, .label = "a"}),
+        subscribe(proxy, {.delivery = Delivery::Pull, .range = 8, .batch = 4, .label = "b"})};
+    CHECK_THROWS(subscribe(proxy, {.delivery = Delivery::Pull,
+                                   .range = 6,
+                                   .batch = 4})); // not whole batches: the status is `range`
     REQUIRE(publish(proxy, 20) == 20);
     proxy.command_inout("Finish");
     std::map<std::uint64_t, int> received;
@@ -193,12 +196,12 @@ TEST_CASE("the pullers of a device server's set share its frames, a range at a t
 TEST_CASE("UcxClose answers once the session row is free")
 {
     auto proxy = device(); // two session rows
-    auto first = every(proxy);
-    auto second = latest(proxy);
+    auto first = subscribe(proxy);
+    auto second = subscribe(proxy, {.delivery = Delivery::Latest});
     for(int i = 0; i < 5; ++i)
     {
         first.close(in());
-        first = every(proxy); // refused with no-session if the row were still retiring
+        first = subscribe(proxy); // refused with no-session if the row were still retiring
     }
     CHECK(publish(proxy, 1) == 1);
     CHECK(first.read(in()));
@@ -217,7 +220,7 @@ TEST_CASE("the UCX attributes describe the stream, its sessions and its topology
     for(auto name : {"UcxStream", "UcxSessions", "UcxTopology", "UcxPublished", "UcxSkipped",
                      "UcxPressure", "UcxEvery", "UcxFailedEvery"})
         CHECK_FALSE(proxy.attribute_query(name).description.empty());
-    auto sub = every(proxy, {.label = "archiver"});
+    auto sub = subscribe(proxy, {.label = "archiver"});
     REQUIRE(publish(proxy, 3) == 3);
     REQUIRE(sub.read(in()));
     CHECK(nlohmann::json::parse(attribute<std::string>(proxy, "UcxSessions")).contains("sessions"));
@@ -275,7 +278,7 @@ TEST_CASE("detach_publisher waits for the UCX commands inside the publisher")
     CHECK(other == 0);
     INFO("replies " << replies << ", unavailable " << unavailable);
     CHECK(instance_id(proxy) != before);
-    auto sub = every(proxy);
+    auto sub = subscribe(proxy);
     REQUIRE(publish(proxy, 1) == 1);
     CHECK(sub.read(in()));
     sub.close(in());
@@ -297,7 +300,8 @@ TEST_CASE("a sequencer starts a capture once its archivers are ready, and each g
                 while(!stop.stop_requested())
                     try
                     {
-                        auto sub = latest(own, {.budget = 1 << 20});
+                        auto sub =
+                            subscribe(own, {.delivery = Delivery::Latest, .budget = 1 << 20});
                         ++previews;
                         while(!stop.stop_requested() && !sub.outcome())
                             sub.read(in(1s));

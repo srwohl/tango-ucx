@@ -37,13 +37,15 @@ The GPU environment uses CUDA 12.9 and CuPy >=14, with its own `build-gpu/` tree
 ## Subscribe from Python
 
 The Tango device must expose a tango-ucx publisher. Pass its name or an existing
-PyTango `DeviceProxy` to `every()`, `latest()` or `pull()`.
+PyTango `DeviceProxy` to `subscribe()`, with the delivery you need.
 This example subscribes to an array stream that is already publishing.
 
 ```python
 import tango_ucx
 
-with tango_ucx.latest("example/detector/1", budget="64MiB", batch=8) as subscription:
+with tango_ucx.subscribe(
+    "example/detector/1", delivery=tango_ucx.Delivery.LATEST, budget="64MiB", batch=8
+) as subscription:
     for batch in subscription:
         print(batch.array.shape, batch.records)
 ```
@@ -52,18 +54,20 @@ Run a script with `PYTHONPATH=build/python pixi run python subscriber.py`.
 
 | Delivery | Use for | Joining and pressure |
 |---|---|---|
-| `every(device, ...)` | Archival or processing that requires every frame, in order | Join before start. A full receive ring applies pressure |
-| `latest(device, ...)` | Live views that can skip frames | Join at any time. Frames without receive room are skipped |
-| `pull(device, range, ...)` | Sharing processing among a set of pullers | Join before start. Each frame goes to one puller, a range at a time |
+| `EVERY`, the default | Archival or processing that requires every frame, in order | Join before start. A full receive ring applies pressure |
+| `LATEST` | Live views that can skip frames | Join at any time. Frames without receive room are skipped |
+| `PULL`, with a `range` | Sharing processing among a set of pullers | Join before start. Each frame goes to one puller, a range at a time |
 
-For `every` and `pull`, enable `PublisherLimits::allow_every` in the device, join all
+C++ has the same in `tango.h`: `subscribe(proxy, {.delivery = Delivery::Pull, .range = 8})`.
+
+For every and pull, enable `PublisherLimits::allow_every` in the device, join all
 subscriptions, then start acquisition through the device's application command.
 All pullers use the same range. A range is a whole number of batches that fits each receive ring.
 If no puller has room for a range, the set applies pressure.
 
 `budget` accepts a positive byte count or a size such as `"256MiB"`. Ring depth is
 derived from it. `batch` limits frames per batch, and `max_wait` limits the wait to
-fill a batch. `latest` also accepts `max_rate` in frames per second.
+fill a batch. Latest also accepts `max_rate` in frames per second.
 Async iteration and callback delivery are available on the same subscription.
 Iteration raises `tango_ucx.Failed` on failure. `outcome` and `health()` report how it ended.
 
@@ -73,7 +77,7 @@ Array streams expose read-only NumPy payloads through `batch.array`. Opaque stre
 carry bytes unchanged, with a separate length for each frame. This example prints each length.
 
 ```python
-with tango_ucx.latest("example/compressed/1") as subscription:
+with tango_ucx.subscribe("example/compressed/1", delivery=tango_ucx.Delivery.LATEST) as subscription:
     for batch in subscription:
         for frame in range(batch.frames):
             print(batch.payload(frame).nbytes, batch.records[frame])
@@ -182,7 +186,7 @@ Add that directory to `PYTHONPATH` and use the Python version that built the ext
 
 Set `PublisherLimits::progress_cpu` or `SubscriptionOptions::progress_cpu` to pin an
 instance's progress thread before UCX and ring setup. Python accepts
-`tango_ucx.every(proxy, progress_cpu=6)`. The default `-1` inherits affinity.
+`tango_ucx.subscribe(proxy, progress_cpu=6)`. The default `-1` inherits affinity.
 
 The CPU must be allowed to the creating thread, affinity must be settable, and sysfs
 must identify its SMT siblings. Explicit assignments reserve the whole physical core
@@ -193,7 +197,7 @@ report. Pinning preserves the memory policy. Ring NUMA placement still needs che
 
 Set `PublisherLimits::net_devices` or `SubscriptionOptions::net_devices` to select UCX
 network devices per instance, such as `"mlx5_0:1"` or `"mlx5_0:1,mlx5_1:1"`.
-Python accepts `tango_ucx.every(proxy, net_devices="mlx5_0:1")`, also for `latest` and `pull`.
+Python accepts `tango_ucx.subscribe(proxy, net_devices="mlx5_0:1")`.
 The empty default inherits UCX environment/default selection. The selector overrides
 `NET_DEVICES` in that instance's UCX context without changing the process environment.
 UCX chooses transports and rails. Shared-memory transports remain available.

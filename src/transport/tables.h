@@ -538,8 +538,6 @@ struct Sub final : Owner
 {
     Offer offer;
     SubscriptionOptions options;
-    bool every = true;
-    std::uint32_t range = 0; // a puller's: the frames of a range. It is an every subscription too
     wire::Reply open_reply{};
     std::uint64_t session = 0;
     SubscriptionPlan plan;
@@ -584,7 +582,7 @@ struct Sub final : Owner
     std::atomic<bool> start_requested{false};
     bool begun = false, started_sent = false, keep_rings = false, flush_done = false,
          close_started = false, close_done = false;
-    Sub(Offer, bool, SubscriptionOptions);
+    Sub(Offer, SubscriptionOptions);
     ~Sub();
     void start_loop();
     void run();

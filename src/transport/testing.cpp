@@ -13,13 +13,9 @@ namespace TangoUcx::testing
 {
 namespace
 {
-transport::PendingSubscription pending_of(std::string_view stream, Delivery delivery,
-                                          SubscriptionOptions options, std::uint32_t range)
+transport::PendingSubscription pending_of(std::string_view stream, SubscriptionOptions options)
 {
-    if((delivery == Delivery::Pull) != (range > 0))
-        throw std::invalid_argument("a puller takes a range of at least one frame; no other does");
-    return transport::prepare(transport::parse_ucx_stream(stream), delivery == Delivery::Every,
-                              std::move(options), range);
+    return transport::prepare(transport::parse_ucx_stream(stream), std::move(options));
 }
 } // namespace
 
@@ -40,18 +36,14 @@ Subscription Pending::start(std::string_view reply, Deadline d) &&
     auto p = std::move(p_);
     return std::move(p->pending).start(reply, d, {});
 }
-Pending prepare(std::string_view stream, Delivery delivery, SubscriptionOptions options,
-                std::uint32_t range)
+Pending prepare(std::string_view stream, SubscriptionOptions options)
 {
-    return Pending(
-        std::make_unique<Pending::Impl>(pending_of(stream, delivery, std::move(options), range)));
+    return Pending(std::make_unique<Pending::Impl>(pending_of(stream, std::move(options))));
 }
 
-Subscription subscribe(Publisher &publisher, Delivery delivery, SubscriptionOptions options,
-                       std::uint32_t range, Close close)
+Subscription subscribe(Publisher &publisher, SubscriptionOptions options, Close close)
 {
-    auto pending =
-        pending_of(transport::ucx_stream(publisher), delivery, std::move(options), range);
+    auto pending = pending_of(transport::ucx_stream(publisher), std::move(options));
     auto reply = transport::handle(publisher, pending.open_message());
     transport::Closer closer;
     if(close == Close::Fenced)

@@ -575,6 +575,8 @@ classDiagram
         bool lend_source
     }
     class SubscriptionOptions {
+        Delivery delivery
+        uint32 range
         uint64 budget
         uint32 batch
         microseconds max_wait
@@ -604,6 +606,12 @@ classDiagram
         allowed_cpus, sibling_cpus
         vector~NetworkDevice~ network_devices
     }
+    class Delivery {
+        <<enumeration>>
+        Every
+        Latest
+        Pull
+    }
     class Outcome {
         <<enumeration>>
         End
@@ -616,9 +624,7 @@ classDiagram
         install_ucx_attributes(attributes)
         attach_publisher(DeviceImpl, Publisher)
         detach_publisher(DeviceImpl)
-        every(DeviceProxy, SubscriptionOptions) Subscription
-        latest(DeviceProxy, SubscriptionOptions) Subscription
-        pull(DeviceProxy, range, SubscriptionOptions) Subscription
+        subscribe(DeviceProxy, SubscriptionOptions) Subscription
     }
 
     Publisher ..> Description
@@ -634,7 +640,8 @@ classDiagram
     Slot ..> GpuStream : gpu_payload
     Batch ..> GpuStream : gpu_view, release_after
     tango_h ..> Publisher : attach
-    tango_h ..> Subscription : every, latest, pull
+    tango_h ..> Subscription : subscribe
+    SubscriptionOptions --> Delivery
     tango_h ..> SubscriptionOptions
 ```
 

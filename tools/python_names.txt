@@ -2,15 +2,16 @@
 # arguments, and public methods, properties and attributes. Python's own protocol methods are
 # not names. A name missing here, or listed here and not public, fails.
 
-every
-latest
-pull
+subscribe
+Delivery
 Subscription
 Batch
 Failed
 GpuView
 
-# Keywords of every and latest
+# Keywords of subscribe
+delivery
+range
 budget
 batch
 max_wait

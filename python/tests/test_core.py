@@ -25,7 +25,7 @@ def ucx_stream():
 
 
 def test_start_calls_the_python_closer_after_an_accepted_open_cannot_reach_ready(ucx_stream):
-    pending = _core.prepare(ucx_stream, False, 8 << 20, 1, 0.01, 0.0, False, "")
+    pending = _core.prepare(ucx_stream, "latest", 8 << 20, 1, 0.01, 0.0, False, "")
     session = json.loads(pending.open_message())["session"]
     calls = []
 

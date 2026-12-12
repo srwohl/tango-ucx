@@ -179,8 +179,7 @@ ucs_status_t on_end(void *arg, const void *h, size_t n, void *, size_t, const uc
 }
 } // namespace
 
-Sub::Sub(Offer o, bool e, SubscriptionOptions opts)
-    : offer(std::move(o)), options(std::move(opts)), every(e)
+Sub::Sub(Offer o, SubscriptionOptions opts) : offer(std::move(o)), options(std::move(opts))
 {
     reply_future = reply_promise.get_future();
     started_result = started.get_future();
@@ -204,7 +203,7 @@ void Sub::setup()
     context = std::make_unique<ucp::Context>(options.net_devices);
     worker = std::make_unique<ucp::Worker>(*context);
     req = context->request_bytes();
-    plan = plan_subscription(offer, every, options, req);
+    plan = plan_subscription(offer, options, req);
     rings = std::make_shared<Rings>();
     rings->plan = plan;
     rings->records.resize(plan.records_bytes);
@@ -362,10 +361,7 @@ void Sub::run()
 }
 void Sub::begin()
 {
-    UCX_TRACE(SubOpen, session, plan.ring_depth, plan.batch_size,
-              std::uint32_t(range   ? wire::Delivery::Pull
-                            : every ? wire::Delivery::Every
-                                    : wire::Delivery::Latest));
+    UCX_TRACE(SubOpen, session, plan.ring_depth, plan.batch_size, std::uint32_t(options.delivery));
 #ifdef TANGO_UCX_TRACE
     {
         std::uint64_t label[2] = {};
@@ -506,6 +502,7 @@ bool Sub::assemble(std::int64_t now)
         // A batch is one run of bytes, and of one range: it ends where the next frame starts at
         // the ring's front, or is of another range. A puller may be sent part of a range.
         auto index = [&](std::uint32_t i) { return wire::get64(rings->record(i)); };
+        auto range = options.range;
         auto apart = [&](std::uint32_t i)
         { return rings->wraps(i) || (range && index(i) / range != index(i - 1) / range); };
         while(n < cap && rings->bit_test(rings->landed, k + n) && !(n && apart(k + n)))
@@ -543,7 +540,8 @@ void Sub::deliver(std::uint32_t k, std::uint32_t n)
     {
         rings->bit_clear(rings->landed, k + i);
         auto idx = wire::get64(rings->record(k + i));
-        if(!range && last_index != UINT64_MAX && idx > last_index + 1) // a puller's ranges jump
+        if(!options.range && last_index != UINT64_MAX &&
+           idx > last_index + 1) // a puller's ranges jump
         {
             skipped += idx - last_index - 1;
             gap = true;
@@ -553,7 +551,7 @@ void Sub::deliver(std::uint32_t k, std::uint32_t n)
     assembled += n;
     frames += n;
     first_landed_ns = 0;
-    if(!every)
+    if(!wire::holds_device(options.delivery))
         for(int old; (old = queue.try_pop()) >= 0;)
             release_batch(old);
     queue.push(k);
@@ -584,7 +582,8 @@ void Sub::decide(std::int64_t now)
         {
             if(end.missing) // a puller's own part is whole, and the set's is not
                 fail(std::format("{} frames reached no puller", end.missing));
-            bool complete = !end.missing && (!every || end.sequences == 0 || !gap);
+            bool complete = !end.missing &&
+                            (!wire::holds_device(options.delivery) || end.sequences == 0 || !gap);
             // A whole session takes the instance's outcome: a device that stopped early cancelled
             // it, though this session received all that was published.
             auto result = complete ? TangoUcx::Outcome::End : TangoUcx::Outcome::Failed;
@@ -874,10 +873,8 @@ std::string PendingSubscription::open_message() const
     m.instance_id = s.offer.instance_id;
     m.depth = s.plan.ring_depth;
     m.batch = s.plan.batch_size;
-    m.delivery = s.range   ? wire::Delivery::Pull
-                 : s.every ? wire::Delivery::Every
-                           : wire::Delivery::Latest;
-    m.range = s.range;
+    m.delivery = s.options.delivery;
+    m.range = s.options.range;
     if(s.options.max_rate > 0)
         m.min_interval_ns = std::uint64_t(std::min(1e9 / s.options.max_rate, 9.2e18));
     m.gpu = s.plan.gpu;
@@ -917,11 +914,9 @@ Subscription PendingSubscription::start(std::string_view reply, Deadline d, Clos
     }
     return sub;
 }
-PendingSubscription prepare(const Offer &o, bool every, SubscriptionOptions options,
-                            std::uint32_t range)
+PendingSubscription prepare(const Offer &o, SubscriptionOptions options)
 {
-    auto s = std::make_unique<Sub>(o, every || range, std::move(options));
-    s->range = range;
+    auto s = std::make_unique<Sub>(o, std::move(options));
     auto ready = s->setup_done.get_future();
     s->start_loop();
     ready.get();

@@ -15,7 +15,6 @@
 using namespace TangoUcx;
 using namespace std::chrono_literals;
 using testing::Close;
-using testing::Delivery;
 
 namespace
 {
@@ -23,7 +22,8 @@ constexpr auto k_quiet = 500ms; // the bound of a check that the device stays he
 // A subscription whose Close never reaches the publisher: it is gone without one.
 Subscription lost(Publisher &publisher, Delivery delivery, SubscriptionOptions options)
 {
-    return testing::subscribe(publisher, delivery, std::move(options), 0, Close::Lost);
+    options.delivery = delivery;
+    return testing::subscribe(publisher, std::move(options), Close::Lost);
 }
 } // namespace
 
@@ -96,7 +96,7 @@ TEST_CASE("a subscriber killed with SIGKILL is detected through the UCX peer end
             ::_exit(2);
         try
         {
-            auto pending = testing::prepare(stream, Delivery::Every, test::small_options());
+            auto pending = testing::prepare(stream, test::small_options());
             if(!test::write_text(child.out(), pending.open_message()))
                 ::_exit(3);
             auto reply = test::read_text(child.in());
@@ -179,7 +179,7 @@ TEST_CASE("a publisher killed with SIGKILL ends an every subscription Failed aft
     }
     auto stream = test::read_text(child.in());
     REQUIRE_FALSE(stream.empty());
-    auto pending = testing::prepare(stream, Delivery::Every, test::small_options());
+    auto pending = testing::prepare(stream, test::small_options());
     REQUIRE(test::write_text(child.out(), pending.open_message()));
     auto reply = test::read_text(child.in());
     REQUIRE_FALSE(reply.empty());

@@ -14,21 +14,20 @@
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
-using testing::Delivery;
 
 namespace
 {
 constexpr std::uint32_t k_batch = 4, k_range = 8;
-SubscriptionOptions options(std::uint64_t budget)
+SubscriptionOptions options(std::uint64_t budget) // a puller's
 {
-    auto o = test::small_options();
+    auto o = test::small_options(Delivery::Pull, k_range);
     o.batch = k_batch;
     o.budget = budget;
     return o;
 }
 Subscription pull(Publisher &publisher, std::uint64_t budget = 4ull << 20)
 {
-    return testing::subscribe(publisher, Delivery::Pull, options(budget), k_range);
+    return testing::subscribe(publisher, options(budget));
 }
 // What a puller's End says of the frames no puller received.
 std::string reached_none(std::uint64_t missing)
@@ -56,8 +55,8 @@ TEST_CASE("two pullers take the ranges in turn, each frame goes to exactly one, 
     Publisher publisher(test::small_description(), test::small_limits(4));
     Subscription pullers[] = {pull(publisher), pull(publisher)};
     // fan-out beside the set: its own copy of each
-    auto all = testing::subscribe(publisher, Delivery::Every, test::small_options());
-    auto newest = testing::subscribe(publisher, Delivery::Latest, test::small_options());
+    auto all = testing::subscribe(publisher, test::small_options());
+    auto newest = testing::subscribe(publisher, test::small_options(Delivery::Latest));
     CHECK(test::eventually([&] { return publisher.health().every == 3; })); // with the pullers
     const std::uint64_t frames = 6 * k_range + 3; // the last range is short
     // Two frames, and max_wait cuts a short batch: the first puller's batches no longer start
@@ -293,7 +292,7 @@ TEST_CASE("a puller killed with SIGKILL: the frames not yet sent to it go to the
             ::_exit(2);
         try
         {
-            auto pending = testing::prepare(stream, Delivery::Pull, options(128ull << 10), k_range);
+            auto pending = testing::prepare(stream, options(128ull << 10));
             if(!test::write_text(child.out(), pending.open_message()))
                 ::_exit(3);
             auto sub = std::move(pending).start(test::read_text(child.in()), test::deadline(10s));

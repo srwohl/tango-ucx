@@ -9,12 +9,11 @@
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
-using testing::Delivery;
 
 TEST_CASE("a held batch keeps its host storage alive after close")
 {
     Publisher publisher(test::small_description(), test::small_limits());
-    auto sub = testing::subscribe(publisher, Delivery::Every, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options());
     test::publish_one(publisher, std::byte{0x6d});
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
@@ -32,7 +31,7 @@ TEST_CASE("batches are cut at their size, at the ring's wrap, after max_wait and
 {
     Publisher publisher({Element::U8, {64 << 10}, 8, "<u8"}, test::small_limits(1));
     auto options = SubscriptionOptions{.budget = 672ull << 10, .batch = 4, .max_wait = 1s};
-    auto sub = testing::subscribe(publisher, Delivery::Every, options);
+    auto sub = testing::subscribe(publisher, options);
     REQUIRE(test::eventually([&] { return sub.health().slots_free == 8; })); // the ring's depth
     std::uint64_t next = 0;
     // size; max_wait; the wrap at slot 8, then max_wait; End
@@ -62,7 +61,7 @@ TEST_CASE("a short batch does not wait out max_wait when every row of the ring i
 {
     Publisher publisher({Element::U8, {64 << 10}, 8, "<u8"}, test::small_limits(1));
     auto options = SubscriptionOptions{.budget = 672ull << 10, .batch = 4, .max_wait = 2s};
-    auto sub = testing::subscribe(publisher, Delivery::Every, options);
+    auto sub = testing::subscribe(publisher, options);
     REQUIRE(test::eventually([&] { return sub.health().slots_free == 8; }));
     auto read = [&](std::size_t frames)
     {
@@ -88,7 +87,7 @@ TEST_CASE("a short batch does not wait out max_wait when every row of the ring i
 TEST_CASE("a latest batch is replaced only while it is unread")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = testing::subscribe(publisher, Delivery::Latest, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options(Delivery::Latest));
     test::publish_one(publisher, std::byte{1});
     auto held = sub.read(test::deadline());
     REQUIRE(held);
@@ -108,7 +107,7 @@ TEST_CASE("a latest batch is replaced only while it is unread")
 TEST_CASE("a copy holds no receive slots")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = testing::subscribe(publisher, Delivery::Every, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options());
     test::publish_one(publisher, std::byte{0x77});
     auto batch = sub.read(test::deadline());
     REQUIRE(batch);
@@ -124,7 +123,7 @@ TEST_CASE("a copy holds no receive slots")
 TEST_CASE("frames arriving while a subscription closes are ignored, and nothing counts failed")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = testing::subscribe(publisher, Delivery::Every, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options());
     publisher.ucx_start();
     std::jthread device(
         [&](std::stop_token stop)
@@ -145,8 +144,7 @@ TEST_CASE("a publisher that closes tells its subscriptions why they end")
 {
     std::optional<Publisher> publisher(std::in_place, test::small_description(),
                                        test::small_limits(1));
-    auto sub = testing::subscribe(*publisher, Delivery::Every, test::small_options(), 0,
-                                  testing::Close::Lost);
+    auto sub = testing::subscribe(*publisher, test::small_options(), testing::Close::Lost);
     SECTION("destroyed")
     {
         publisher.reset();
@@ -163,11 +161,10 @@ TEST_CASE("a publisher that closes tells its subscriptions why they end")
 TEST_CASE("a subscription that is assigned over closes as a destroyed one does")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = testing::subscribe(publisher, Delivery::Every, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options());
     sub = Subscription();
     // one row: this Open would be refused if the session were still open
-    CHECK_NOTHROW(testing::subscribe(publisher, Delivery::Every, test::small_options())
-                      .close(test::deadline()));
+    CHECK_NOTHROW(testing::subscribe(publisher, test::small_options()).close(test::deadline()));
 }
 
 namespace
@@ -182,8 +179,8 @@ bool readable(int fd, std::chrono::milliseconds wait = 0ms)
 TEST_CASE("a subscription's fd is readable while it holds a batch or an outcome")
 {
     Publisher publisher(test::small_description(), test::small_limits(2));
-    auto watched = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
-    auto late = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    auto watched = testing::subscribe(publisher, test::small_options());
+    auto late = testing::subscribe(publisher, test::small_options());
     CHECK_FALSE(readable(watched.fd()));
     test::publish_one(publisher);
     CHECK(readable(watched.fd(), 5000ms));
@@ -199,7 +196,7 @@ TEST_CASE("a subscription's fd is readable while it holds a batch or an outcome"
 TEST_CASE("a deadline that has passed still gives what is queued, and never waits")
 {
     Publisher publisher(test::small_description(), test::small_limits(1));
-    auto sub = testing::subscribe(publisher, testing::Delivery::Every, test::small_options());
+    auto sub = testing::subscribe(publisher, test::small_options());
     auto past = std::chrono::steady_clock::now() - 1s;
     auto quick = [](auto call)
     {
@@ -225,7 +222,7 @@ TEST_CASE("the device waits while the oldest batch is held, whatever order the o
     Publisher publisher(test::small_description(), test::small_limits(1));
     auto options = test::small_options();
     options.budget = 128ull << 10; // a small ring
-    auto sub = testing::subscribe(publisher, testing::Delivery::Every, options);
+    auto sub = testing::subscribe(publisher, options);
     publisher.ucx_start();
     std::vector<Batch> held;
     while(auto slot = publisher.acquire(std::chrono::steady_clock::now() + quiet))

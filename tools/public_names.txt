@@ -44,7 +44,10 @@ attach_publisher
 detach_publisher
 
 # Pipeline author
+Delivery
 SubscriptionOptions
+SubscriptionOptions::delivery
+SubscriptionOptions::range
 SubscriptionOptions::budget
 SubscriptionOptions::batch
 SubscriptionOptions::max_wait
@@ -81,12 +84,8 @@ GpuView::payload
 GpuView::payload_bytes
 GpuView::records
 GpuView::frames
-every
-latest
-pull
+subscribe
 FollowerOptions
-FollowerOptions::delivery
-FollowerOptions::range
 FollowerOptions::subscription
 FollowerOptions::join
 FollowerOptions::runs

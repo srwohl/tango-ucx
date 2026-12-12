@@ -11,7 +11,6 @@
 #include <string>
 
 using namespace TangoUcx;
-using testing::Delivery;
 
 namespace
 {
@@ -35,7 +34,7 @@ std::uint64_t instance_id(const Publisher &publisher)
 }
 Subscription every(Publisher &publisher)
 {
-    return testing::subscribe(publisher, Delivery::Every, test::small_options());
+    return testing::subscribe(publisher, test::small_options());
 }
 std::size_t shared_memory_mappings()
 {
@@ -72,8 +71,7 @@ TEST_CASE("begin makes a new instance: a new instance ID, frame indices from 0, 
     auto first_id = instance_id(publisher);
     auto earlier = every(publisher);
     // Prepared against the first instance and sent after the second has begun.
-    auto stale =
-        testing::prepare(testing::ucx_stream(publisher), Delivery::Every, test::small_options());
+    auto stale = testing::prepare(testing::ucx_stream(publisher), test::small_options());
     for(int i = 0; i < 3; ++i)
         test::publish_one(publisher);
 

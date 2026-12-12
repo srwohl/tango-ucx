@@ -12,7 +12,6 @@
 
 using namespace TangoUcx;
 using Catch::Matchers::ContainsSubstring;
-using testing::Delivery;
 
 TEST_CASE("a configuration that cannot be planned is refused, and the refusal names why")
 {
@@ -53,18 +52,18 @@ TEST_CASE("a configuration that cannot be planned is refused, and the refusal na
                                                 .allow_every = true}),
                               ContainsSubstring(row.publisher));
         if(row.subscription)
-            CHECK_THROWS_WITH(testing::prepare(stream_of(row.d), Delivery::Every,
-                                               {.budget = row.budget, .batch = row.batch}),
-                              ContainsSubstring(row.subscription));
+            CHECK_THROWS_WITH(
+                testing::prepare(stream_of(row.d), {.budget = row.budget, .batch = row.batch}),
+                ContainsSubstring(row.subscription));
     }
 
     // The refusal names what two batches need: exactly that budget plans them, a byte less does
     // not.
-    SubscriptionOptions two{.budget = 6ull << 20, .batch = 4};
+    SubscriptionOptions two{.delivery = Delivery::Latest, .budget = 6ull << 20, .batch = 4};
     std::string why;
     try
     {
-        testing::prepare(stream_of(big), Delivery::Latest, two);
+        testing::prepare(stream_of(big), two);
     }
     catch(const std::invalid_argument &e)
     {
@@ -72,7 +71,7 @@ TEST_CASE("a configuration that cannot be planned is refused, and the refusal na
     }
     REQUIRE(why.find("two batches of 4 need ") != std::string::npos);
     two.budget = std::stoull(why.substr(why.find(" need ") + 6));
-    CHECK_NOTHROW(testing::prepare(stream_of(big), Delivery::Latest, two));
+    CHECK_NOTHROW(testing::prepare(stream_of(big), two));
     --two.budget;
-    CHECK_THROWS_AS(testing::prepare(stream_of(big), Delivery::Latest, two), std::invalid_argument);
+    CHECK_THROWS_AS(testing::prepare(stream_of(big), two), std::invalid_argument);
 }

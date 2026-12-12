@@ -233,8 +233,9 @@ Follower::Follower(Tango::DeviceProxy &proxy, FollowerOptions options)
 {
     if(!options.runs)
         throw std::invalid_argument("a follower holds at least one run");
-    if(options.delivery == FollowerOptions::Delivery::Pull && !options.range)
-        throw std::invalid_argument("a puller's range is at least one frame");
+    if((options.subscription.delivery == Delivery::Pull) != (options.subscription.range > 0))
+        throw std::invalid_argument("a puller takes a range of at least one frame, and no other "
+                                    "delivery takes a range");
     if(options.poll <= std::chrono::milliseconds::zero())
         throw std::invalid_argument(
             "a follower reads UcxStream at intervals of at least a millisecond");

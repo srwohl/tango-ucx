@@ -60,12 +60,26 @@ struct PublisherLimits
     // buffers, and publishes each slot from one of them with Slot::publish_from. Host only.
     bool lend_source = false;
 };
+// How a subscription takes frames. Every takes each frame, and Pull takes the ranges the device's
+// set of pullers hands it: both hold the device, which waits for them, and both join before the
+// device starts. Latest takes the newest frame when it has room, and never holds the device.
+enum class Delivery : std::uint8_t
+{
+    Every,
+    Latest,
+    Pull
+};
 struct SubscriptionOptions
 {
+    Delivery delivery = Delivery::Every;
+    // A puller's frames at each of its turns: at least 1 for Pull, and 0 for the others. A range
+    // is whole batches, no more than the receive ring holds, and the same for every puller of
+    // the set.
+    std::uint32_t range = 0;
     std::uint64_t budget = 256ull << 20;
     std::uint32_t batch = 1;
     std::chrono::microseconds max_wait{10'000};
-    double max_rate = 0;
+    double max_rate = 0; // frames a second at most: Latest only, 0 for no limit
     int gpu = -1;
     bool allow_gpu_over_tcp = false;
     std::string label;

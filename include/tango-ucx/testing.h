@@ -15,22 +15,13 @@
 
 namespace TangoUcx::testing
 {
-// How a session takes frames. Every and Pull join before the device starts.
-enum class Delivery
-{
-    Every,
-    Latest,
-    Pull
-};
 enum class Close
 {
     Fenced,
     Lost // the Close never reaches the publisher
 };
-// An in-process subscription, with no Tango. A puller takes `range` frames at each of its turns;
-// the other deliveries take no range. Fenced: the publisher must outlive the subscription.
-Subscription subscribe(Publisher &, Delivery, SubscriptionOptions = {}, std::uint32_t range = 0,
-                       Close = Close::Fenced);
+// An in-process subscription, with no Tango. Fenced: the publisher must outlive the subscription.
+Subscription subscribe(Publisher &, SubscriptionOptions = {}, Close = Close::Fenced);
 std::string command(Publisher &, std::string_view json); // a UCX command, as literal JSON
 std::string ucx_stream(const Publisher &);
 
@@ -47,13 +38,12 @@ class Pending
     Subscription start(std::string_view reply, Deadline) &&;
 
   private:
-    friend Pending prepare(std::string_view, Delivery, SubscriptionOptions, std::uint32_t);
+    friend Pending prepare(std::string_view, SubscriptionOptions);
     struct Impl;
     explicit Pending(std::unique_ptr<Impl>);
     std::unique_ptr<Impl> p_;
 };
-Pending prepare(std::string_view ucx_stream, Delivery, SubscriptionOptions = {},
-                std::uint32_t range = 0);
+Pending prepare(std::string_view ucx_stream, SubscriptionOptions = {});
 
 // What the transport needs of a GPU; tango-ucx-cuda implements it and registers itself. A test
 // registers its own to inject faults.

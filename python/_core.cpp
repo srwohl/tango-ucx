@@ -766,7 +766,7 @@ class PythonPendingSubscription
     int gpu_;
 };
 
-std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, py::handle every,
+std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, py::handle delivery,
                                                    py::handle budget, py::handle batch,
                                                    py::handle max_wait_seconds, py::handle max_rate,
                                                    py::handle allow_gpu_over_tcp, py::handle label,
@@ -774,8 +774,17 @@ std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, p
                                                    int progress_cpu, py::handle net_devices)
 {
     const auto document = require_string(ucx_stream_json, "ucx_stream_json");
-    const bool delivery_every = require_bool(every, "every");
+    const auto delivery_name = require_string(delivery, "delivery");
     SubscriptionOptions options;
+    if(delivery_name == "every")
+        options.delivery = Delivery::Every;
+    else if(delivery_name == "latest")
+        options.delivery = Delivery::Latest;
+    else if(delivery_name == "pull")
+        options.delivery = Delivery::Pull;
+    else
+        throw std::invalid_argument("delivery is every, latest or pull");
+    options.range = range;
     options.budget = require_unsigned(budget, "budget");
     const auto batch_size = require_unsigned(batch, "batch");
     if(batch_size > std::numeric_limits<std::uint32_t>::max())
@@ -804,7 +813,7 @@ std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, p
     std::optional<transport::PendingSubscription> pending;
     {
         py::gil_scoped_release release;
-        pending.emplace(transport::prepare(offer, delivery_every, std::move(options), range));
+        pending.emplace(transport::prepare(offer, std::move(options)));
     }
     return std::make_shared<PythonPendingSubscription>(std::move(*pending), gpu);
 }
@@ -855,9 +864,9 @@ PYBIND11_MODULE(_core, module)
         .def("start", &PythonPendingSubscription::start, py::arg("open_reply"), py::arg("closer"),
              py::arg("timeout_seconds"));
 
-    module.def("prepare", &prepare, py::arg("ucx_stream_json"), py::arg("every"), py::arg("budget"),
-               py::arg("batch"), py::arg("max_wait_seconds"), py::arg("max_rate"),
-               py::arg("allow_gpu_over_tcp"), py::arg("label"), py::arg("gpu") = -1,
-               py::arg("range") = 0, py::arg("pinned") = -1, py::arg("progress_cpu") = -1,
-               py::arg("net_devices") = ""); // a range makes it a puller
+    module.def("prepare", &prepare, py::arg("ucx_stream_json"), py::arg("delivery"),
+               py::arg("budget"), py::arg("batch"), py::arg("max_wait_seconds"),
+               py::arg("max_rate"), py::arg("allow_gpu_over_tcp"), py::arg("label"),
+               py::arg("gpu") = -1, py::arg("range") = 0, py::arg("pinned") = -1,
+               py::arg("progress_cpu") = -1, py::arg("net_devices") = "");
 }

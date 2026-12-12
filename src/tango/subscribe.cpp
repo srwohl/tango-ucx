@@ -63,9 +63,8 @@ std::string command(Tango::DeviceProxy &proxy, const std::string &name, std::str
     return reply;
 }
 // Joins the instance `stream` names, or, without one, the instance UcxStream names now.
-Subscription subscribe(Tango::DeviceProxy &proxy, std::optional<std::string_view> stream,
-                       Deadline deadline, bool every, SubscriptionOptions options,
-                       std::uint32_t range = 0)
+Subscription open_session(Tango::DeviceProxy &proxy, std::optional<std::string_view> stream,
+                          Deadline deadline, SubscriptionOptions options)
 {
     auto names = discover(proxy);
     std::string read;
@@ -74,8 +73,7 @@ Subscription subscribe(Tango::DeviceProxy &proxy, std::optional<std::string_view
         proxy.read_attribute("UcxStream") >> read;
         stream = read;
     }
-    auto pending =
-        transport::prepare(transport::parse_ucx_stream(*stream), every, std::move(options), range);
+    auto pending = transport::prepare(transport::parse_ucx_stream(*stream), std::move(options));
     auto reply = command(proxy, names.open, pending.open_message());
     // Close uses its own copy of the proxy: it may run after the caller's proxy is gone, and it
     // sets the timeout from the close deadline without touching the caller's.
@@ -96,30 +94,16 @@ Deadline in_five_seconds()
 }
 } // namespace
 
-Subscription every(Tango::DeviceProxy &proxy, SubscriptionOptions options)
+Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options)
 {
-    return subscribe(proxy, {}, in_five_seconds(), true, std::move(options));
-}
-Subscription latest(Tango::DeviceProxy &proxy, SubscriptionOptions options)
-{
-    return subscribe(proxy, {}, in_five_seconds(), false, std::move(options));
-}
-Subscription pull(Tango::DeviceProxy &proxy, std::uint32_t range, SubscriptionOptions options)
-{
-    if(!range)
-        throw std::invalid_argument("a puller's range is at least one frame");
-    return subscribe(proxy, {}, in_five_seconds(), false, std::move(options), range);
+    return open_session(proxy, {}, in_five_seconds(), std::move(options));
 }
 namespace detail
 {
 Subscription join(Tango::DeviceProxy &proxy, std::string_view stream, Deadline deadline,
                   const FollowerOptions &options)
 {
-    using Delivery = FollowerOptions::Delivery;
-    if(options.delivery == Delivery::Pull && !options.range)
-        throw std::invalid_argument("a puller's range is at least one frame");
-    return subscribe(proxy, stream, deadline, options.delivery == Delivery::Every,
-                     options.subscription, options.delivery == Delivery::Pull ? options.range : 0);
+    return open_session(proxy, stream, deadline, options.subscription);
 }
 } // namespace detail
 } // namespace TangoUcx

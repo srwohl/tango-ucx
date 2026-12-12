@@ -37,9 +37,12 @@ inline PublisherLimits small_limits(std::uint32_t sessions = 2)
     l.allow_every = true;
     return l;
 }
-inline SubscriptionOptions small_options()
+inline SubscriptionOptions small_options(Delivery delivery = Delivery::Every,
+                                         std::uint32_t range = 0)
 {
     SubscriptionOptions o;
+    o.delivery = delivery;
+    o.range = range;
     o.budget = 4ull << 20;
     o.batch = 1;
     o.max_wait = std::chrono::microseconds(100);

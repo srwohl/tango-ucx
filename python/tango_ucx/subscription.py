@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Copyright contributors to the tango-ucx project
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+import enum
 import importlib
 import json
 import math
@@ -91,27 +92,43 @@ def _command(proxy, name, document, tango, timeout=None, green_mode=None):
     return proxy.command_inout(name, document, **kwargs)
 
 
-def _subscribe(
+class Delivery(enum.Enum):
+    """How a subscription takes frames. EVERY takes each frame, and PULL takes the ranges the
+    device's set of pullers hands it: both hold the device, which waits for them, and both join
+    before the device starts. LATEST takes the newest frame when it has room."""
+
+    EVERY = "every"
+    LATEST = "latest"
+    PULL = "pull"
+
+
+def subscribe(
     device,
     *,
-    every,
-    budget,
-    batch,
-    max_wait,
-    max_rate,
-    memory,
-    allow_gpu_over_tcp,
-    label,
-    progress_cpu,
-    net_devices,
+    delivery=Delivery.EVERY,
     range=0,
+    budget="256MiB",
+    batch=1,
+    max_wait=0.01,
+    max_rate=None,
+    memory="host",
+    allow_gpu_over_tcp=False,
+    label="",
+    progress_cpu=-1,
+    net_devices="",
 ):
+    """Opens a session of `delivery` on the device. A puller takes `range` frames at each of its
+    turns: at least 1 for PULL, and 0 for the others. `max_rate` is LATEST's only."""
+    if not isinstance(delivery, Delivery):
+        raise ValueError("delivery must be a tango_ucx.Delivery")
+    if isinstance(range, bool) or not isinstance(range, int) or range < 0:
+        raise ValueError("range must be a non-negative integer")
     budget = _budget_bytes(budget)
     if isinstance(batch, bool) or not isinstance(batch, int) or batch < 1:
         raise ValueError("batch must be a positive integer")
     max_wait = _seconds(max_wait, "max_wait")
     max_rate = 0.0 if max_rate is None else _seconds(max_rate, "max_rate")
-    native_options = {"range": range} if range else {}
+    native_options = {"range": range}
     if memory != "host":
         match = _MEMORY.fullmatch(memory) if isinstance(memory, str) else None
         if not match:
@@ -143,7 +160,7 @@ def _subscribe(
 
     pending = _core.prepare(
         stream,
-        every,
+        delivery.value,
         budget,
         batch,
         max_wait,
@@ -179,93 +196,6 @@ def _subscribe(
 
     native = pending.start(open_reply, close_command, 5.0)
     return Subscription(native)
-
-
-def every(
-    device,
-    *,
-    budget="256MiB",
-    batch=1,
-    max_wait=0.01,
-    memory="host",
-    allow_gpu_over_tcp=False,
-    label="",
-    progress_cpu=-1,
-    net_devices="",
-):
-    return _subscribe(
-        device,
-        every=True,
-        budget=budget,
-        batch=batch,
-        max_wait=max_wait,
-        max_rate=None,
-        memory=memory,
-        allow_gpu_over_tcp=allow_gpu_over_tcp,
-        label=label,
-        progress_cpu=progress_cpu,
-        net_devices=net_devices,
-    )
-
-
-def latest(
-    device,
-    *,
-    budget="256MiB",
-    batch=1,
-    max_wait=0.01,
-    max_rate=None,
-    memory="host",
-    allow_gpu_over_tcp=False,
-    label="",
-    progress_cpu=-1,
-    net_devices="",
-):
-    return _subscribe(
-        device,
-        every=False,
-        budget=budget,
-        batch=batch,
-        max_wait=max_wait,
-        max_rate=max_rate,
-        memory=memory,
-        allow_gpu_over_tcp=allow_gpu_over_tcp,
-        label=label,
-        progress_cpu=progress_cpu,
-        net_devices=net_devices,
-    )
-
-
-def pull(
-    device,
-    range,
-    *,
-    budget="256MiB",
-    batch=1,
-    max_wait=0.01,
-    memory="host",
-    allow_gpu_over_tcp=False,
-    label="",
-    progress_cpu=-1,
-    net_devices="",
-):
-    """A puller of the device's set, which takes `range` frames at each of its turns."""
-    if isinstance(range, bool) or not isinstance(range, int) or range < 1:
-        raise ValueError("range must be a positive integer")
-    return _subscribe(
-        device,
-        every=False,
-        budget=budget,
-        batch=batch,
-        max_wait=max_wait,
-        max_rate=None,
-        memory=memory,
-        allow_gpu_over_tcp=allow_gpu_over_tcp,
-        label=label,
-        progress_cpu=progress_cpu,
-        net_devices=net_devices,
-        range=range,
-    )
 
 
 class Batch:

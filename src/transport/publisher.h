@@ -283,7 +283,8 @@ struct PubRow
     std::vector<NetworkDevice> network_devices;
     SessionState state = SessionState::Free;
     EndNotice end = EndNotice::NotDue;
-    bool every = false, gpu = false, pull = false;
+    Delivery delivery = Delivery::Latest;
+    bool gpu = false;
     Teardown teardown = Teardown::None;
     wire::Reason reason = wire::FinishedReason;
     std::int64_t retired_ns = 0;
@@ -301,11 +302,11 @@ struct PubRow
 struct RowObservation
 {
     std::uint32_t ordinal = 0, depth = 0, room = 0;
-    bool every = false, retiring = false;
+    Delivery delivery = Delivery::Latest;
+    bool retiring = false;
     std::uint64_t sent = 0, skipped = 0;
     std::int64_t transfer_max_ns = 0, transfer_mean_ns = 0;
     Text<64> label, transport;
-    bool pull = false;
     std::uint64_t passes = 0;
 };
 struct Observation

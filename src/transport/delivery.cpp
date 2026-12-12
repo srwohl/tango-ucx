@@ -21,13 +21,13 @@ void Pub::join_delivery(std::uint32_t row_index, const wire::OpenMessage &open_m
 {
     switch(open_message.delivery)
     {
-        case wire::Delivery::Every:
+        case Delivery::Every:
             every.add(row_index);
             break;
-        case wire::Delivery::Pull:
+        case Delivery::Pull:
             pull.add(row_index, open_message.range);
             break;
-        case wire::Delivery::Latest:
+        case Delivery::Latest:
             latest.add(row_index);
             break;
     }

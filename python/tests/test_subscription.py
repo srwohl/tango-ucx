@@ -12,19 +12,19 @@ import tango_ucx
 @pytest.mark.parametrize("budget", [0, "0B", True, "12MB"])
 def test_budget_must_be_positive_and_use_supported_units(budget):
     with pytest.raises(ValueError, match="budget"):
-        tango_ucx.every("sys/test/1", budget=budget)
+        tango_ucx.subscribe("sys/test/1", budget=budget)
 
 
 @pytest.mark.parametrize("memory", ["cuda", "cuda:", "cuda:-1", "cuda:01", "pinned", "pinned:-1", "pinned:01", "gpu:0", 0, None])
 def test_memory_must_be_host_or_a_numbered_cuda_gpu(memory):
     with pytest.raises(ValueError, match="memory must be 'host', 'cuda:N' or 'pinned:N'"):
-        tango_ucx.every("sys/test/1", memory=memory)
+        tango_ucx.subscribe("sys/test/1", memory=memory)
 
 
 @pytest.mark.parametrize("option", ["max_wait", "max_rate"])
 def test_time_options_reject_booleans(option):
     with pytest.raises(ValueError, match=f"{option} must be a non-negative number"):
-        tango_ucx.latest("sys/test/1", **{option: True})
+        tango_ucx.subscribe("sys/test/1", delivery=tango_ucx.Delivery.LATEST, **{option: True})
 
 
 def test_cached_records_preserve_and_isolate_nested_dtype_metadata():

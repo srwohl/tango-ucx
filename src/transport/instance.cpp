@@ -365,7 +365,7 @@ void Pub::send_end(std::uint32_t row_index)
                                  row.ring.sent,
                                  next_frame_index,
                                  row.reason,
-                                 row.pull ? pull.missing() : 0,
+                                 row.delivery == Delivery::Pull ? pull.missing() : 0,
                                  std::uint8_t(outcome())};
     auto encoded = wire::encode(end_message);
     send_control(row_index, OpKind::End, wire::End, encoded);
@@ -539,9 +539,7 @@ void Pub::count_holding()
 // Why an Open is refused, or Ok. The checks run in order and the first that fails decides.
 wire::Status Pub::check_open(const wire::OpenMessage &open_message) const
 {
-    // An every subscription or a puller can make the device wait.
-    bool holds_device = open_message.delivery != wire::Delivery::Latest;
-    bool is_puller = open_message.delivery == wire::Delivery::Pull;
+    bool holds_device = wire::holds_device(open_message.delivery);
     if(open_message.instance_id != instance_id)
         return wire::InstanceId;
     auto current = phase.load();
@@ -555,7 +553,7 @@ wire::Status Pub::check_open(const wire::OpenMessage &open_message) const
         return wire::Malformed; // the session id is already in use
     if(plan.sizes.opaque && open_message.ring_bytes < 2 * plan.sizes.frame_bytes)
         return wire::Malformed; // a packed ring must hold two of the largest frame
-    return is_puller ? pull.check_open(open_message) : wire::Ok;
+    return open_message.delivery == Delivery::Pull ? pull.check_open(open_message) : wire::Ok;
 }
 void Pub::close(ControlEntry &entry)
 {
@@ -589,15 +587,14 @@ void Pub::open(ControlEntry &entry)
     row.pub = this;
     row.row = std::uint8_t(row_index);
     row.ordinal = ++ordinals;
-    row.every = open_message.delivery == wire::Delivery::Every;
-    row.pull = open_message.delivery == wire::Delivery::Pull;
+    row.delivery = open_message.delivery;
     row.ring.depth = open_message.depth;
     row.ring.bytes = plan.sizes.opaque ? open_message.ring_bytes : 0;
     row.gpu = open_message.gpu;
     row.session = open_message.session;
     row.min_interval_ns =
         std::int64_t(std::min<std::uint64_t>(open_message.min_interval_ns, INT64_MAX));
-    if(log.bytes && open_message.delivery == wire::Delivery::Latest && !row.min_interval_ns)
+    if(log.bytes && open_message.delivery == Delivery::Latest && !row.min_interval_ns)
         row.min_interval_ns = k_latest_interval_ns;
     row.label.set({open_message.label.data(), open_message.label_bytes});
     try
@@ -950,7 +947,7 @@ void Pub::publish_health()
                 row.ordinal,
                 row.ring.depth,
                 std::uint32_t(row.ring.room(plan.sizes.frame_bytes)),
-                row.every,
+                row.delivery,
                 row.state == SessionState::Retiring,
                 row.ring.sent,
                 row.skipped,
@@ -958,7 +955,6 @@ void Pub::publish_health()
                 row.ring.sent ? row.transfer_sum_ns / std::int64_t(row.ring.sent) : 0,
                 row.label,
                 row.transport,
-                row.pull,
                 row.passes};
     health_copy.write(observation);
 }

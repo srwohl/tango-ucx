@@ -200,7 +200,7 @@ TEST_CASE("UCX applies TANGO_UCX_UCX_* and plain UCX_* settings, and reports its
             ::setenv(name, "tcp", 1);
         Publisher publisher(Description{Element::U8, {128}, 8, "u1"},
                             {.budget = 8ull << 20, .max_sessions = 1, .allow_every = true});
-        auto sub = testing::subscribe(publisher, testing::Delivery::Every);
+        auto sub = testing::subscribe(publisher);
         if(name)
             ::unsetenv(name);
         CHECK(publisher.health().memory_hooks ==

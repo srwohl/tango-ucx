@@ -23,7 +23,7 @@ def subscription(server):
     """
     import tango
 
-    with tango_ucx.every(server[1], batch=4, max_wait=0.5, memory="cuda:0") as subscription:
+    with tango_ucx.subscribe(server[1], batch=4, max_wait=0.5, memory="cuda:0") as subscription:
         assert tango.DeviceProxy(server[1]).command_inout("Publish", 8) == 8
         yield subscription
 
@@ -132,7 +132,7 @@ def test_opaque_gpu_frames_export_bytes_and_a_pointer_for_external_adapters(serv
 
     proxy, dtype = _opaque(server[1], [("tag", "<u8")])
     frames = [np.arange(n, dtype=np.uint8) for n in (1, 129, 513)]
-    with tango_ucx.every(proxy, budget="16MiB", batch=3, max_wait=1, memory="cuda:0") as sub:
+    with tango_ucx.subscribe(proxy, budget="16MiB", batch=3, max_wait=1, memory="cuda:0") as sub:
         for i, frame in enumerate(frames):
             _publish(proxy, np.array((i,), dtype=dtype), frame)
         batch = sub.read(timeout=5)
@@ -161,7 +161,7 @@ def test_opaque_gpu_frames_export_bytes_and_a_pointer_for_external_adapters(serv
 def test_pinned_host_receive_has_cuda_page_locking_and_upload_completion(server):
     import tango
 
-    with tango_ucx.every(server[1], batch=4, memory="pinned:0", max_wait=1) as sub:
+    with tango_ucx.subscribe(server[1], batch=4, memory="pinned:0", max_wait=1) as sub:
         assert tango.DeviceProxy(server[1]).command_inout("Publish", 4) == 4
         batch = sub.read(timeout=5)
         assert not batch.gpu

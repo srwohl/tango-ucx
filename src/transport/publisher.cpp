@@ -238,8 +238,7 @@ Health Publisher::health() const
     for(const auto &row : std::span(observation.rows).first(observation.count))
     {
         if(!row.retiring)
-            ++(row.every || row.pull ? result.every
-                                     : result.latest); // a puller holds the device as every does
+            ++(wire::holds_device(row.delivery) ? result.every : result.latest);
         result.transfer_max_ns =
             std::max<std::uint64_t>(result.transfer_max_ns, row.transfer_max_ns);
         result.transfer_mean_ns =
@@ -297,9 +296,9 @@ std::string ucx_sessions(const Publisher &publisher)
     wire::SessionsMessage sessions_message{pub->instance_id, {}, observation.missing};
     for(const auto &row : std::span(observation.rows).first(observation.count))
         sessions_message.sessions.push_back(
-            {row.ordinal, std::string(row.label.view()), row.every, row.retiring, row.depth,
+            {row.ordinal, std::string(row.label.view()), row.delivery, row.retiring, row.depth,
              row.room, row.sent, row.skipped, std::uint64_t(row.transfer_max_ns) / 1000,
-             std::string(row.transport.view()), row.pull, row.passes});
+             std::string(row.transport.view()), row.passes});
     return wire::format(sessions_message);
 }
 std::string ucx_topology(const Publisher &publisher)

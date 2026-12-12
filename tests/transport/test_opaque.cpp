@@ -16,7 +16,6 @@
 
 using namespace TangoUcx;
 using namespace std::chrono_literals;
-using testing::Delivery;
 
 namespace
 {
@@ -36,7 +35,8 @@ SubscriptionOptions options(std::uint64_t budget = 8ull << 20, std::uint32_t bat
 }
 Subscription join(Publisher &publisher, Delivery delivery, SubscriptionOptions o)
 {
-    return testing::subscribe(publisher, delivery, std::move(o));
+    o.delivery = delivery;
+    return testing::subscribe(publisher, std::move(o));
 }
 // The length of frame i: 1 to 64 KiB, the fixture's maximum, in no order.
 std::size_t length(std::uint64_t i)

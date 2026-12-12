@@ -29,26 +29,14 @@ void install_ucx_attributes(std::vector<Tango::Attr *> &);
 void attach_publisher(Tango::DeviceImpl &, Publisher &);
 // Returns once no UCX command or attribute read is inside the publisher.
 void detach_publisher(Tango::DeviceImpl &);
-// Finds the UCX commands, reads UcxStream, opens a session and waits for the publisher's Ready.
-Subscription every(Tango::DeviceProxy &, SubscriptionOptions = {});
-Subscription latest(Tango::DeviceProxy &, SubscriptionOptions = {});
-// A puller of the device's set: it takes `range` frames at each of its turns. A range is whole
-// batches, no more than the receive ring holds, and the same for every puller of the set.
-Subscription pull(Tango::DeviceProxy &, std::uint32_t range, SubscriptionOptions = {});
+// Finds the UCX commands, reads UcxStream, opens a session of the options' delivery and waits for
+// the publisher's Ready.
+Subscription subscribe(Tango::DeviceProxy &, SubscriptionOptions = {});
 
 // How a Follower joins each instance.
 struct FollowerOptions
 {
-    enum class Delivery : std::uint8_t
-    {
-        Every,
-        Latest,
-        Pull
-    };
-    Delivery delivery = Delivery::Every;
-    std::uint32_t range =
-        0; // a puller's frames at each of its turns: Pull only, and then at least 1
-    SubscriptionOptions subscription;
+    SubscriptionOptions subscription;     // with the delivery, and a puller's range
     std::chrono::milliseconds join{5000}; // the wait for the publisher's Ready
     // Joined runs held at once, handed out or waiting for next(): each has its own receive ring,
     // of up to subscription.budget. At the bound the follower joins the next instance only once a

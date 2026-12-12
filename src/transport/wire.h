@@ -62,13 +62,11 @@ enum Reason : std::uint8_t
     Closing
 };
 
-// Which frames a session receives; sent by name.
-enum class Delivery : std::uint8_t
+// Every and Pull hold the device: it waits for them, and they join before it starts.
+inline constexpr bool holds_device(Delivery delivery)
 {
-    Latest,
-    Every,
-    Pull
-};
+    return delivery != Delivery::Latest;
+}
 // Control plane: JSON documents carried by the UCX commands.
 struct OpenMessage
 {
@@ -116,11 +114,11 @@ struct SessionRow
 {
     std::uint32_t ordinal = 0;
     std::string label;
-    bool every = false, retiring = false;
+    Delivery delivery = Delivery::Latest;
+    bool retiring = false;
     std::uint32_t depth = 0, room = 0;
     std::uint64_t sent = 0, skipped = 0, transfer_max_us = 0;
     std::string transport;
-    bool pull = false;
     std::uint64_t passes = 0; // a puller's: the turns it was passed over
 };
 struct SessionsMessage

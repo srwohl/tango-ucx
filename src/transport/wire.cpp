@@ -19,6 +19,8 @@ using json = nlohmann::ordered_json;
 constexpr std::string_view k_open = "tango-ucx-open", k_close = "tango-ucx-close",
                            k_reply = "tango-ucx-reply", k_stream = "tango-ucx-stream",
                            k_sessions = "tango-ucx-sessions";
+// By Delivery.
+constexpr std::array<std::string_view, 3> k_delivery_names{"every", "latest", "pull"};
 constexpr std::array<std::string_view, 11> k_element_names{
     "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "bytes"};
 constexpr std::array<std::string_view, 13> k_status_names{
@@ -135,8 +137,8 @@ Status parse_open(const json &j, OpenMessage &m)
               unsigned_key(j, "batch", depth, batch) && batch &&
               unsigned_key(j, "min_interval_ns", max64, m.min_interval_ns) &&
               string_key(j, "delivery", 6, delivery) &&
-              (delivery == "every" || delivery == "latest" ||
-               (delivery == "pull" && unsigned_key(j, "range", UINT32_MAX, range) && range)) &&
+              std::ranges::find(k_delivery_names, delivery) != k_delivery_names.end() &&
+              (delivery != "pull" || (unsigned_key(j, "range", UINT32_MAX, range) && range)) &&
               bool_key(j, "gpu", m.gpu) && string_key(j, "label", k_max_label, label) &&
               string_key(j, "address", 2 * k_max_address, address) &&
               unhex(address, m.address, m.address_bytes) && m.address_bytes;
@@ -146,9 +148,7 @@ Status parse_open(const json &j, OpenMessage &m)
     m.depth = std::uint32_t(depth);
     m.batch = std::uint32_t(batch);
     m.range = std::uint32_t(range);
-    m.delivery = delivery == "every"  ? Delivery::Every
-                 : delivery == "pull" ? Delivery::Pull
-                                      : Delivery::Latest;
+    m.delivery = Delivery(std::ranges::find(k_delivery_names, delivery) - k_delivery_names.begin());
     m.label_bytes = std::uint8_t(label.size());
     std::memcpy(m.label.data(), label.data(), label.size());
     return Ok;
@@ -167,9 +167,7 @@ std::string format(const OpenMessage &m)
               {"depth", m.depth},
               {"batch", m.batch},
               {"min_interval_ns", m.min_interval_ns},
-              {"delivery", m.delivery == Delivery::Pull    ? "pull"
-                           : m.delivery == Delivery::Every ? "every"
-                                                           : "latest"},
+              {"delivery", k_delivery_names.at(std::size_t(m.delivery))},
               {"gpu", m.gpu},
               {"label", std::string(m.label.data(), m.label_bytes)},
               {"address", hex({m.address.data(), m.address_bytes})}};
@@ -224,9 +222,7 @@ std::string format(const SessionsMessage &m)
     for(const auto &r : m.sessions)
         sessions.push_back(json{{"ordinal", r.ordinal},
                                 {"label", r.label},
-                                {"delivery", r.pull    ? "pull"
-                                             : r.every ? "every"
-                                                       : "latest"},
+                                {"delivery", k_delivery_names.at(std::size_t(r.delivery))},
                                 {"state", r.retiring ? "retiring" : "ready"},
                                 {"depth", r.depth},
                                 {"room", r.room},

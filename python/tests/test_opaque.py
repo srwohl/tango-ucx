@@ -31,7 +31,7 @@ def test_opaque_frames_of_different_lengths_keep_their_bytes_and_records(server)
     proxy, dtype = _opaque(server[1], [("tag", "<u8")])
     random = np.random.default_rng(7)
     frames = [random.integers(0, 256, n, dtype=np.uint8) for n in (1, 1000, 300_000, MAX)]
-    with tango_ucx.every(proxy, budget="16MiB", batch=4, max_wait=1.0) as subscription:
+    with tango_ucx.subscribe(proxy, budget="16MiB", batch=4, max_wait=1.0) as subscription:
         assert subscription.description["max_payload_bytes"] == MAX
         assert subscription.description["shape"] == ()
         for tag, frame in enumerate(frames):
@@ -61,7 +61,7 @@ def test_a_frame_over_the_maximum_is_refused_by_the_device_and_uses_no_frame_ind
 
     proxy, dtype = _opaque(server[1], [("tag", "<u8")])
     fields = np.array((1,), dtype=dtype)
-    with tango_ucx.every(proxy, budget="16MiB", max_wait=0.01) as subscription:
+    with tango_ucx.subscribe(proxy, budget="16MiB", max_wait=0.01) as subscription:
         for refused in (MAX + 1, 0):
             with pytest.raises(tango.DevFailed, match="an opaque frame has 1 to 1048576"):
                 _publish(proxy, fields, bytes(refused))
@@ -73,7 +73,7 @@ def test_a_frame_over_the_maximum_is_refused_by_the_device_and_uses_no_frame_ind
 
 def test_cached_records_keep_their_storage_and_outlive_the_batch_and_subscription(server):
     proxy, dtype = _opaque(server[1], [("tag", "<u8"), ("shape", "<u4", (2,))])
-    with tango_ucx.every(proxy, budget="16MiB", batch=2, max_wait=1.0) as subscription:
+    with tango_ucx.subscribe(proxy, budget="16MiB", batch=2, max_wait=1.0) as subscription:
         for tag in (100, 101):
             _publish(proxy, np.array((tag, (2, 3)), dtype=dtype), b"x")
         batch = subscription.read(timeout=5)
@@ -109,7 +109,7 @@ def test_cached_records_return_independent_array_descriptors(server):
         server[1], [("tag", "<u8"), ("nested", [("value", "<u8")]),
                     ("array", [("entry", ">u4")], (2,))]
     )
-    with tango_ucx.every(proxy, budget="16MiB", batch=2, max_wait=1.0) as subscription:
+    with tango_ucx.subscribe(proxy, budget="16MiB", batch=2, max_wait=1.0) as subscription:
         for tag in (100, 101):
             _publish(proxy, np.array((tag, (200,), [(3,), (4,)]), dtype=dtype), b"x")
         batch = subscription.read(timeout=5)
@@ -139,7 +139,7 @@ def test_cached_records_return_independent_array_descriptors(server):
 
 def test_cached_records_still_validate_alignment_on_first_access(server):
     proxy, dtype = _opaque(server[1], [("tag", "u1"), ("value", "<u8")])
-    with tango_ucx.every(proxy, budget="16MiB", max_wait=0.01) as subscription:
+    with tango_ucx.subscribe(proxy, budget="16MiB", max_wait=0.01) as subscription:
         _publish(proxy, np.array((1, 2), dtype=dtype), b"x")
         batch = subscription.read(timeout=5)
         for attempt in range(2):
