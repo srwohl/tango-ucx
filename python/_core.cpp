@@ -719,6 +719,13 @@ class PythonSubscription
         subscription_.close(deadline);
     }
 
+    void leave(double timeout)
+    {
+        const auto deadline = deadline_after(timeout);
+        py::gil_scoped_release release;
+        subscription_.leave(deadline);
+    }
+
   private:
     Subscription subscription_;
     Description description_;
@@ -856,6 +863,7 @@ PYBIND11_MODULE(_core, module)
         .def_property_readonly("outcome", &PythonSubscription::outcome)
         .def_property_readonly("description", &PythonSubscription::description)
         .def("health", &PythonSubscription::health)
+        .def("leave", &PythonSubscription::leave, py::arg("timeout") = 5.0)
         .def("close", &PythonSubscription::close, py::arg("timeout") = 5.0);
 
     py::class_<PythonPendingSubscription, std::shared_ptr<PythonPendingSubscription>>(

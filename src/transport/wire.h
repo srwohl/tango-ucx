@@ -80,9 +80,12 @@ struct OpenMessage
     std::array<std::byte, k_max_address> address{};
     std::uint16_t address_bytes = 0;
 };
+// `leave`: a puller's leave, not a Close. It takes no new range, receives the rest of the ranges
+// it holds, and is then sent End.
 struct CloseMessage
 {
     std::uint64_t session = 0;
+    bool leave = false;
 };
 struct Request
 {

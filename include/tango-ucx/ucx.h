@@ -292,11 +292,17 @@ class Subscription
     std::optional<Batch> read(Deadline);
     // Once the last batch has been read: End when this session received all it should and the
     // device finished the instance after its last frame; Cancelled when it received all that was
-    // published but the device stopped early, or when it was closed first; Failed otherwise.
+    // published but the device stopped early, or when it was closed or left first; Failed
+    // otherwise.
     std::optional<Outcome> outcome() const;
     int fd() const;
     const Description &description() const;
     std::uint64_t instance_id() const; // the publisher instance this subscription joined
+    // A puller leaves the set: it takes no new range, still receives the rest of the range it is
+    // in, and then ends Cancelled; a range it took but had not begun goes whole to the others. It
+    // is close for every and latest.
+    // Throws when the publisher cannot be told, and the subscription is then as it was.
+    void leave(Deadline);
     void close(Deadline);
     Health health() const;
 

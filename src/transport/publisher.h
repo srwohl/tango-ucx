@@ -373,7 +373,8 @@ class LatestSessions
 };
 // The pullers of an instance: a set that takes each frame once, a range at a time.
 // Ranges are kept on the frame index, so a cancelled slot, which uses no index, moves every
-// later grant down by one. A puller may join after the start, if the set was there at the start.
+// later grant down by one. A puller may join after the start, if the set was there at the start,
+// and a puller that leaves takes no new range but keeps the ones it holds.
 class PullSet
 {
   public:
@@ -381,6 +382,11 @@ class PullSet
     RowSet members() const
     {
         return members_;
+    }
+    // The members that left: they take no new range.
+    RowSet leaving() const
+    {
+        return leaving_;
     }
     // The frames of a range, which every puller of the set takes; 0 for a stream with no set.
     std::uint32_t range() const
@@ -405,17 +411,19 @@ class PullSet
             range_frames_ = range;
     }
     void remove(const PubRow &, bool started);
+    // The row takes no new range, and a range it holds with no frame routed yet moves whole.
+    void leave(const Pub &, std::uint32_t row);
+    // Whether a range the row holds still has a frame to come.
+    bool owes(const Pub &, std::uint32_t row) const;
     // The puller that holds the range of a frame index, if it is still in the set. A lookup: it
     // changes nothing.
     PubRow *holder(Pub &, std::uint64_t frame_index) const;
     // Gives the range of a frame index, untaken or left by its puller, to the next puller that
-    // can take it, and returns that puller. `bytes` is the frame's size when room is checked on
-    // routing, 0 when it is checked on granting.
-    PubRow *take_range(Pub &, std::uint64_t frame_index, std::uint64_t bytes = 0);
+    // can take it, and returns that puller. `routing` is the frame's size when it is routed, and
+    // empty when the range is taken for a grant.
+    PubRow *take_range(Pub &, std::uint64_t frame_index, std::optional<std::uint64_t> routing = {});
     // Room for the next grant, or the row the device waits for.
     std::optional<std::uint32_t> reserve(Pub &);
-    // The puller of the next published slot to route, before the slot is counted as routed.
-    PubRow *route(Pub &);
     // On routing a frame of `bytes`: its puller in `puller`, or the row it waits for.
     std::optional<std::uint32_t> admit(Pub &, std::uint64_t bytes, PubRow *&puller);
     // The pullers whose End must wait.
@@ -424,18 +432,24 @@ class PullSet
     std::uint64_t reserved(const Pub &, std::uint32_t row) const;
 
   private:
-    // A range nobody holds: taken while no puller was in the set, or held by a puller that left
-    // the set. No row has this number.
+    // A range nobody holds: taken while no puller was in the rotation, or held by a puller that
+    // left the set. No row has this number.
     static constexpr std::uint8_t k_nobody = 0xff;
-    // Its rows, the frames of a range, the ranges given out so far, the row each of the latest
-    // went to, the row that took the last, and the frames no puller received.
-    RowSet members_;
+    // Its rows and those that left the rotation, the frames of a range, the ranges given out so
+    // far, the row each of the latest went to, the row that took the last, and the frames no
+    // puller received.
+    RowSet members_, leaving_;
     std::uint64_t ranges_taken_ = 0;
     std::uint64_t missing_ = 0;
     std::uint32_t range_frames_ = 0;
     std::vector<std::uint8_t> range_pullers_;
     std::uint8_t last_taker_ = 63;
 
+    RowSet rotation() const // the members that take new ranges
+    {
+        return members_.without(leaving_);
+    }
+    PubRow *slowest(Pub &) const; // of the rotation: the puller longest without a frame
     bool untaken(std::uint64_t frame_index) const
     {
         return frame_index / range_frames_ == ranges_taken_;
@@ -446,8 +460,8 @@ class PullSet
         return frame_index / range_frames_ % range_pullers_.size();
     }
     std::uint64_t granted_in_range(const Pub &, std::uint64_t frame_index) const;
-    bool can_take_range(const Pub &, std::uint32_t row, bool untaken, std::uint64_t granted,
-                        std::uint64_t bytes) const;
+    bool can_take_range(const Pub &, std::uint32_t row, std::uint64_t frame_index, bool untaken,
+                        std::uint64_t granted, std::optional<std::uint64_t> routing) const;
 };
 // The sessions a published frame is sent to, the latest sessions sent a copy of it, and the
 // latest sessions that skip it.
@@ -689,6 +703,7 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     void fail_source(SourceSlot &);
     void route_frame(std::uint32_t, const Recipients &, std::int64_t);
     void send_ends();
+    void end_leavers();
     bool grant_pass();
     bool retire_pass(std::int64_t);
     void timer_pass(std::int64_t);

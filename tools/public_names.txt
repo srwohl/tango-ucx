@@ -64,6 +64,7 @@ Subscription::outcome
 Subscription::fd
 Subscription::description
 Subscription::instance_id
+Subscription::leave
 Subscription::close
 Subscription::health
 Batch

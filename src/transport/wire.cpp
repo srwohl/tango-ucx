@@ -179,7 +179,10 @@ std::string format(const OpenMessage &m)
 }
 std::string format(const CloseMessage &m)
 {
-    return dump({{"interface", interface(k_close)}, {"session", m.session}});
+    json j = {{"interface", interface(k_close)}, {"session", m.session}};
+    if(m.leave)
+        j["leave"] = true;
+    return dump(j);
 }
 std::string format(const Reply &r)
 {
@@ -304,7 +307,8 @@ Status parse(std::string_view doc, Request &r)
     if(name == k_close)
         return unsigned_key(j, "session", std::numeric_limits<std::uint64_t>::max(),
                             r.close.session) &&
-                       r.close.session
+                       r.close.session &&
+                       (!j.contains("leave") || bool_key(j, "leave", r.close.leave))
                    ? Ok
                    : Malformed;
     if(name != k_open)

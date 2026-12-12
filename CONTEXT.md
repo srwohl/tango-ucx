@@ -173,13 +173,18 @@ _Avoid_: group, round-robin fan-out, load balancing
 **Range**:
 The consecutive frames one puller receives before the next puller's turn. It is a whole
 number of batches, no more than the puller's ring depth, and the same for every puller of a
-set. A batch never spans two ranges. What is left of the range of a puller that has gone
-goes to the pullers that remain.
+set. A batch never spans two ranges. A range whose puller has gone moves whole to the next
+puller with room for the rest of it, and its frames wait until one has.
 _Avoid_: block, stripe, shard
+
+**Leave**:
+A puller going out of its set without a gap. It takes no new range, receives the rest of the
+range it is in, and then ends cancelled. A range it took but had not begun moves whole.
+_Avoid_: unsubscribe, quit
 
 **Missing**:
 A frame that no puller of a set received and released. Either it was in the ring of a puller that
-ended before End, or no puller had room for it once its own had gone. Missing frames are
+ended before End without leaving, or it came while no puller was in the set. Missing frames are
 counted, never sent again, and every puller that reaches End is told the count and ends
 failed.
 _Avoid_: lost frame, dropped frame
@@ -267,7 +272,8 @@ missing frames, after it received all of its own.
 _Avoid_: aborted
 
 **Cancelled**:
-The outcome when the subscriber closed the subscription.
+The outcome when the subscriber closed the subscription, or a puller left its set, or the
+device stopped early and the subscription received all that was published.
 _Avoid_: interrupted
 
 **Eviction**:

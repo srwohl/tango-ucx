@@ -220,8 +220,8 @@ image stream.
    number of source slots it retains, and compare bounded staging with direct sends.
 4. Arrays whose first axis varies, of structured elements, in 0.1. Recommended: in 0.1; it lets
    decoded events be described rather than sent as bytes.
-5. Pullers that never lose frames (`TODO(pull-loss)`) in 0.1. Recommended: in 0.1; event data
-   is processed by pullers, and a lost chunk is lost hits.
+5. Pullers that never lose frames in 0.1. Settled by ADR 0009: a puller leaves without a gap,
+   and a range whose puller has gone moves whole.
 
 ## 6. Order of the work
 
@@ -262,8 +262,8 @@ are the selection of what was published.
 
 ## 8. Known edges
 
-- **Pullers can lose frames when one leaves** (`TODO(pull-loss)` in `src/transport/publisher.cpp`);
-  choice 5.
+- **A puller that dies or closes** still loses what was in its ring; one that leaves loses
+  nothing.
 - **The arena's NUMA node** is wherever its helper thread runs (`TODO(numa)` in
   `src/transport/engine.cpp`).
 - **Event detectors at their full rate** have not been measured through the packed ring.

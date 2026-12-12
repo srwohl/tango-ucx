@@ -188,6 +188,52 @@ TEST_CASE("a puller that closes: what is left of its range goes to the next pull
     CHECK(publisher.health().failed_every == 0);
 }
 
+TEST_CASE("a puller that leaves receives the rest of its range and ends Cancelled, and a late "
+          "puller joins the started set on the row it left")
+{
+    Publisher publisher(test::small_description(), test::small_limits(2));
+    auto leaving = pull(publisher), staying = pull(publisher);
+    // Range 0 goes to the first, range 1 to the second, and half of range 2 to the first again.
+    for(std::uint64_t i = 0; i < 2 * k_range + k_batch; ++i)
+        test::publish_one(publisher, std::byte(i));
+    REQUIRE(test::eventually([&] { return leaving.health().frames == k_range + k_batch; }));
+    leaving.leave(test::deadline());
+    // The rest of range 2 still goes to the one that left; range 3 to the other.
+    for(std::uint64_t i = 2 * k_range + k_batch; i < 4 * k_range; ++i)
+        test::publish_one(publisher, std::byte(i));
+    Received left;
+    drain(leaving, left);
+    Received expected;
+    for(std::uint64_t i = 0; i < k_range; ++i)
+        expected[i] = expected[2 * k_range + i] = 1;
+    CHECK(left == expected);
+    CHECK(leaving.outcome() == Outcome::Cancelled);
+    leaving.close(test::deadline());
+
+    // Its row is free again, and a puller joins the set after the start.
+    auto late = pull(publisher);
+    for(std::uint64_t i = 4 * k_range; i < 6 * k_range; ++i)
+        test::publish_one(publisher, std::byte(i));
+    publisher.finish();
+    Received received, joined;
+    drain(staying, received);
+    drain(late, joined);
+    CHECK_FALSE(joined.empty());
+    for(auto [index, count] : joined)
+    {
+        CHECK(index >= 4 * k_range);
+        received[index] += count;
+    }
+    expected.clear();
+    for(std::uint64_t i = k_range; i < 6 * k_range; ++i)
+        if(i / k_range != 2)
+            expected[i] = 1;
+    CHECK(received == expected);
+    CHECK(staying.outcome() == Outcome::End);
+    CHECK(late.outcome() == Outcome::End);
+    CHECK(publisher.health().failed_every == 0);
+}
+
 // The simulation of a set: nothing here is in step with the publisher's loop.
 TEST_CASE("a set under random lengths, releases and cancelled slots, with a puller that closes: "
           "each frame reaches exactly one puller, whole, or is counted missing")

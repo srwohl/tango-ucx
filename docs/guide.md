@@ -492,9 +492,10 @@ frames credited back.
 > **Hard spot 5. Pull ranges are keyed on the frame index.** A cancelled slot uses no frame
 > index. Every later grant therefore moves down by one. A range can then end at a different
 > slot than expected. `range_pullers_` is a ring indexed by `frame_index / range % size`. A
-> puller may leave with frames still in its ring. Those frames become **missing**, and every
-> puller of the set then fails at End. The `TODO(pull-loss)` on `PullSet::route` describes the
-> open choice.
+> puller that dies or closes may go with frames still in its ring. Those frames become
+> **missing**, and every puller of the set then fails at End. A puller that leaves
+> (`PullSet::leave`) keeps the range it is in until it is sent, and gives back the ranges it
+> took but had not begun: `k_nobody` in `range_pullers_`, so `PullSet::admit` moves them whole.
 
 ---
 

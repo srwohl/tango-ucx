@@ -966,6 +966,18 @@ std::uint64_t Subscription::instance_id() const
         throw std::logic_error("moved subscription");
     return s_->offer.instance_id;
 }
+void Subscription::leave(Deadline d)
+{
+    if(!s_)
+        return;
+    if(s_->options.delivery != Delivery::Pull || !s_->closer)
+    {
+        close(d);
+        return;
+    }
+    if(!s_->closer(wire::format(wire::CloseMessage{s_->session, true}), d))
+        throw std::runtime_error("the publisher refused the leave or did not answer");
+}
 void Subscription::close(Deadline d)
 {
     if(!s_ || !s_->loop.joinable())

@@ -98,6 +98,11 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     REQUIRE(wire::parse(close, r) == wire::Ok);
     CHECK_FALSE(r.open);
     CHECK(r.close.session == 42);
+    CHECK_FALSE(r.close.leave);
+    auto leave = wire::format(wire::CloseMessage{42, true});
+    CHECK(leave == R"({"interface":"tango-ucx-close/0.3","session":42,"leave":true})");
+    REQUIRE(wire::parse(leave, r) == wire::Ok);
+    CHECK(r.close.leave);
 
     wire::Reply accepted{wire::Ok};
     accepted.address_bytes = 2;

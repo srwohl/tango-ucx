@@ -305,6 +305,12 @@ class Subscription(AsyncSubscription):
         batch = self._native.read(timeout=timeout)
         return None if batch is None else Batch(batch)
 
+    def leave(self, timeout=5.0):
+        """A puller leaves the set: it takes no new range, receives the rest of the range it is
+        in, and then ends cancelled. For every and latest it is close. Raises when the publisher
+        cannot be told."""
+        self._native.leave(timeout)
+
     def close(self, timeout=5.0):
         self._native.close(timeout)
 

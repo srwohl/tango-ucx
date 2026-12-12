@@ -364,15 +364,18 @@ void Pub::send_control(std::uint32_t row_index, OpKind kind, std::uint8_t messag
     complete_if_done(operation, ucp_am_send_nbx(row.ep, message_id, header.data(), encoded.size(),
                                                 nullptr, 0, &params));
 }
+// A puller that left did not see the whole series: its End says Cancelled, and not the set's
+// missing frames, which are not its own.
 void Pub::send_end(std::uint32_t row_index)
 {
     auto &row = rows[row_index];
+    bool left = pull.leaving().has(row_index);
     wire::EndMessage end_message{row.session,
                                  row.ring.sent,
                                  next_frame_index,
                                  row.reason,
-                                 row.delivery == Delivery::Pull ? pull.missing() : 0,
-                                 std::uint8_t(outcome())};
+                                 row.delivery == Delivery::Pull && !left ? pull.missing() : 0,
+                                 std::uint8_t(left ? Outcome::Cancelled : outcome())};
     auto encoded = wire::encode(end_message);
     send_control(row_index, OpKind::End, wire::End, encoded);
     UCX_TRACE(EndOut, row.session, row.ring.sent);
@@ -572,6 +575,14 @@ void Pub::close(ControlEntry &entry)
         engine->control.reply(entry, {wire::UnknownSession});
         return;
     }
+    // A ready puller that leaves stays until the ranges it holds are sent (end_leavers). Any
+    // other leave is a Close.
+    if(entry.in.close.leave && pull.has(row_index) && rows[row_index].state == SessionState::Ready)
+    {
+        pull.leave(*this, row_index);
+        engine->control.reply(entry, {wire::Ok});
+        return;
+    }
     rows[row_index].close_reply = &entry;
     retire(row_index, RetireCause::CloseCommand);
 }
@@ -677,10 +688,26 @@ bool Pub::route_pass(std::int64_t now)
         phase.end();
         UCX_TRACE(Phase, instance_id, 3);
     }
+    end_leavers();
     if(phase.load() == Phase::Ended)
         send_ends();
     check_members();
     return work;
+}
+// A puller that left is sent End once no range it holds has a frame to come, or none can come
+// any more, and nothing is in flight. It does not wait for the set, and leaves the set then.
+void Pub::end_leavers()
+{
+    for(auto row_index : pull.leaving())
+    {
+        auto &row = rows[row_index];
+        if(row.state != SessionState::Ready || row.in_flight ||
+           (phase.load() != Phase::Ended && pull.owes(*this, row_index)))
+            continue;
+        send_end(row_index);
+        pull.remove(row, phase.was_started());
+        count_holding();
+    }
 }
 // Routes the slot of the oldest grant not yet routed, once the device has posted it and its
 // writes are done. False while it waits for either.
@@ -698,9 +725,7 @@ bool Pub::route_next(std::int64_t now)
     PubRow *puller = nullptr;
     if(!slot.publication.cancel)
     {
-        if(!checks_room_on_route())
-            puller = pull.route(*this);
-        else if(auto waits_for = admit(slot, puller))
+        if(auto waits_for = admit(slot, puller))
         {
             route_blocked = waits_for;
             route_blocked_bytes = slot.publication.payload_bytes;
