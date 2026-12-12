@@ -373,7 +373,7 @@ class LatestSessions
 };
 // The pullers of an instance: a set that takes each frame once, a range at a time.
 // Ranges are kept on the frame index, so a cancelled slot, which uses no index, moves every
-// later grant down by one.
+// later grant down by one. A puller may join after the start, if the set was there at the start.
 class PullSet
 {
   public:
@@ -381,6 +381,11 @@ class PullSet
     RowSet members() const
     {
         return members_;
+    }
+    // The frames of a range, which every puller of the set takes; 0 for a stream with no set.
+    std::uint32_t range() const
+    {
+        return range_frames_;
     }
     // The frames no puller received, which every puller's End reports.
     std::uint64_t missing() const
@@ -392,10 +397,12 @@ class PullSet
         return members_.has(row);
     }
     wire::Status check_open(const wire::OpenMessage &) const;
+    // The first member sets the range; check_open made the others' the same.
     void add(std::uint32_t row, std::uint32_t range)
     {
         members_.add(row);
-        range_frames_ = range;
+        if(!range_frames_)
+            range_frames_ = range;
     }
     void remove(const PubRow &, bool started);
     // The puller that holds the range of a frame index, if it is still in the set. A lookup: it
@@ -417,6 +424,9 @@ class PullSet
     std::uint64_t reserved(const Pub &, std::uint32_t row) const;
 
   private:
+    // A range nobody holds: taken while no puller was in the set, or held by a puller that left
+    // the set. No row has this number.
+    static constexpr std::uint8_t k_nobody = 0xff;
     // Its rows, the frames of a range, the ranges given out so far, the row each of the latest
     // went to, the row that took the last, and the frames no puller received.
     RowSet members_;

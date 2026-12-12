@@ -40,7 +40,9 @@ std::string status_text(wire::Status s)
         case wire::Timeout:
             return "publisher did not answer in time";
         case wire::Started:
-            return "publisher has started: every and pull join before its start";
+            return "publisher has started: every joins before its start, and a puller only a set "
+                   "that was "
+                   "there at its start";
         case wire::Range:
             return "a range is whole batches, fits the receive ring, and is the same for a set";
         default:

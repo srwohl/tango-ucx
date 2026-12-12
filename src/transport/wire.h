@@ -17,7 +17,7 @@ namespace TangoUcx::wire
 // this version, so builds that differ refuse each other instead of misreading. From 1.0, a minor
 // only adds keys and any minor of the same major is accepted.
 inline constexpr std::uint8_t k_major = 0;
-inline constexpr std::uint8_t k_minor = 2;
+inline constexpr std::uint8_t k_minor = 3;
 inline constexpr std::size_t k_max_document = 16 * 1024;
 // An application text of this many bytes fits a document even when every byte is escaped.
 inline constexpr std::size_t k_max_text = 2048;

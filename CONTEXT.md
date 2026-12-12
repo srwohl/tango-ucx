@@ -166,7 +166,7 @@ _Avoid_: lossy, preview, freshest, conflate
 Delivery shared by a set of pullers. Each frame goes to exactly one puller, a range at a
 time, and together they receive every frame. The pullers take their ranges in a fixed order,
 and one that has no room for a range when its turn comes is passed over. A puller joins
-before the start. After a pass no rule says which puller has a frame. The records say it. Named
+before the start, or later a set that was there at the start. After a pass no rule says which puller has a frame. The records say it. Named
 after ZeroMQ's PUSH/PULL.
 _Avoid_: group, round-robin fan-out, load balancing
 

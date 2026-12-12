@@ -121,13 +121,13 @@ std::optional<std::uint32_t> EverySessions::blocking(const Pub &pub) const
     return {};
 }
 // The index says which range, and the table which puller: after a pass no rule gives it. None
-// for a stream with no pull set, a range not yet taken, or one whose puller has left.
+// for a stream with no pull set, a range not yet taken, or one nobody holds.
 PubRow *PullSet::holder(Pub &pub, std::uint64_t frame_index) const
 {
     if(!range_frames_ || untaken(frame_index))
         return nullptr;
     auto row_index = range_pullers_[entry(frame_index)];
-    return has(row_index) ? &pub.rows[row_index] : nullptr;
+    return row_index != k_nobody && has(row_index) ? &pub.rows[row_index] : nullptr;
 }
 // The frames of the range of a frame index that are granted and not yet routed.
 std::uint64_t PullSet::granted_in_range(const Pub &pub, std::uint64_t frame_index) const
@@ -186,7 +186,7 @@ PubRow *PullSet::take_range(Pub &pub, std::uint64_t frame_index, std::uint64_t b
     }
     if(fresh && members_.empty())
     {
-        range_pullers_[entry(frame_index)] = last_taker_;
+        range_pullers_[entry(frame_index)] = k_nobody;
         ++ranges_taken_;
     }
     return nullptr;
@@ -299,7 +299,7 @@ RowSet PullSet::end_waits(const Pub &pub) const
 // Sized for the grants outstanding, which span fewer ranges than the slots plus two.
 void PullSet::setup(std::uint32_t slot_count)
 {
-    range_pullers_.assign(slot_count + 2, 0);
+    range_pullers_.assign(slot_count + 2, k_nobody);
 }
 // Why a puller's Open is refused, or Ok.
 wire::Status PullSet::check_open(const wire::OpenMessage &open_message) const
@@ -308,18 +308,20 @@ wire::Status PullSet::check_open(const wire::OpenMessage &open_message) const
         return wire::Range; // a range must be whole batches
     if(open_message.range > open_message.depth)
         return wire::Range; // a range must fit the ring
-    if(!members_.empty() && open_message.range != range_frames_)
-        return wire::Range; // every puller of a set has the same range
+    if(range_frames_ && open_message.range != range_frames_)
+        return wire::Range; // every puller of a set has the same range, also one that joins late
     return wire::Ok;
 }
 // A puller left before it was sent End. Frames it received but did not release are counted as
-// missing, because a frame is never sent twice, and the ranges it held are nobody's. With no
-// pullers left before the start, the range is cleared: the stream then has no pull set.
+// missing, because a frame is never sent twice, and the ranges it held are nobody's, so a late
+// puller on its row does not inherit them. With no pullers left before the start, the range is
+// cleared: the stream then has no pull set.
 void PullSet::remove(const PubRow &row, bool started)
 {
     if(members_.has(row.row) && row.end != EndNotice::Sent)
         missing_ += row.ring.unreleased();
     members_.remove(row.row);
+    std::ranges::replace(range_pullers_, std::uint8_t(row.row), k_nobody);
     if(members_.empty() && !started)
         range_frames_ = 0;
 }

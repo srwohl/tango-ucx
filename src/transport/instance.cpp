@@ -553,8 +553,11 @@ wire::Status Pub::check_open(const wire::OpenMessage &open_message) const
         return wire::Finished;
     if(holds_device && !limits.allow_every)
         return wire::EveryRefused;
-    if(holds_device && current == Phase::Started)
-        return wire::Started; // every and pull must join before the start
+    // Every promises each frame, so it joins before the start. A puller joins the rotation of a
+    // set that was there at the start, for ranges not yet taken.
+    if(current == Phase::Started && (open_message.delivery == Delivery::Every ||
+                                     (open_message.delivery == Delivery::Pull && !pull.range())))
+        return wire::Started;
     if(find_row(open_message.session) >= 0)
         return wire::Malformed; // the session id is already in use
     if(plan.sizes.opaque && open_message.ring_bytes < 2 * plan.sizes.frame_bytes)

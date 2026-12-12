@@ -142,8 +142,9 @@ TEST_CASE("a refused UCX command gets a status, not an exception")
     CHECK(changed(session(2)) == "finished");
 }
 
-TEST_CASE("a pull Open is refused after the start, where every is refused, and with a range that "
-          "is not whole batches, exceeds its ring or differs from the set's")
+TEST_CASE("a pull Open joins a started set, and is refused after the start without one, where "
+          "every is refused, and with a range that is not whole batches, exceeds its ring or "
+          "differs from the set's")
 {
     constexpr std::uint32_t batch = 4, range = 8;
     auto options = test::small_options(Delivery::Pull, range);
@@ -172,7 +173,16 @@ TEST_CASE("a pull Open is refused after the start, where every is refused, and w
                   }) == "range");
     CHECK(changed(publisher, [&](auto &m) { session(m, 1); }) == "ok");
     publisher.ucx_start();
-    CHECK(changed(publisher, [&](auto &m) { session(m, 2); }) == "started");
+    CHECK(changed(publisher,
+                  [&](auto &m)
+                  {
+                      session(m, 2);
+                      m["range"] = 2 * range;
+                  }) == "range");
+    CHECK(changed(publisher, [&](auto &m) { session(m, 2); }) == "ok"); // a late puller
+    Publisher alone(test::small_description(), test::small_limits(1));
+    alone.ucx_start();
+    CHECK(changed(alone, [](auto &) {}) == "started"); // no set was there at the start
     auto limits = test::small_limits(1);
     limits.allow_every = false;
     Publisher refusing(test::small_description(), limits);
