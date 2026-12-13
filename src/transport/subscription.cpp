@@ -52,10 +52,10 @@ std::string status_text(wire::Status s)
             return "malformed or refused control message";
     }
 }
-void send_cb(void *, ucs_status_t st, void *arg)
+void credit_cb(void *, ucs_status_t st, void *arg)
 {
     auto *o = static_cast<SubOpMeta *>(arg);
-    static_cast<Sub *>(o->owner)->on_ctrl(o, st);
+    static_cast<Sub *>(o->owner)->on_credit(o, st);
 }
 void recv_cb(void *, ucs_status_t st, size_t, void *arg)
 {
@@ -306,7 +306,7 @@ void Sub::setup()
     receive = Region::adopt(context->get(), rings->storage, plan.payload_bytes,
                             plan.gpu ? UCS_MEMORY_TYPE_CUDA : UCS_MEMORY_TYPE_HOST);
     recv_ops.resize(std::uint64_t(plan.ring_depth) * plan.op_stride);
-    ctrl_ops.resize(std::uint64_t(3) * plan.op_stride);
+    credit_ops.resize(plan.op_stride);
     part_ops.resize(std::uint64_t(part_receives.size()) * plan.op_stride);
     queue.reserve(plan.ring_depth);
     for(std::uint32_t k = 0; k < plan.ring_depth; ++k)
@@ -315,23 +315,14 @@ void Sub::setup()
         std::construct_at(o);
         o->owner = this;
         o->slot = k;
-        o->kind = 4;
     }
-    for(unsigned k = 0; k < 3; ++k)
-    {
-        auto *o = ctrl_op(k);
-        std::construct_at(o);
-        o->owner = this;
-        o->slot = k;
-        o->kind = k;
-    }
+    std::construct_at(credit_op())->owner = this;
     for(unsigned k = 0; k < part_receives.size(); ++k)
     {
         auto *o = part_op(k);
         std::construct_at(o);
         o->owner = this;
         o->slot = k;
-        o->kind = 5;
     }
     do
         session = random64();
@@ -469,9 +460,9 @@ SubOpMeta *Sub::recv_op(std::uint32_t k)
 {
     return reinterpret_cast<SubOpMeta *>(recv_ops.data() + std::uint64_t(k) * plan.op_stride + req);
 }
-SubOpMeta *Sub::ctrl_op(unsigned k)
+SubOpMeta *Sub::credit_op()
 {
-    return reinterpret_cast<SubOpMeta *>(ctrl_ops.data() + std::uint64_t(k) * plan.op_stride + req);
+    return reinterpret_cast<SubOpMeta *>(credit_ops.data() + req);
 }
 SubOpMeta *Sub::part_op(unsigned k)
 {
@@ -507,23 +498,22 @@ std::shared_ptr<const PartsView> Sub::parts() const
 }
 void Sub::send_credit(std::uint64_t credit)
 {
-    auto *o = ctrl_op(0);
+    auto *o = credit_op();
     if(!ep || o->in_flight)
         return;
     UCX_TRACE(CreditOut, session, credit);
     credit_header = wire::encode(wire::CreditMessage{session, credit, freed});
-    o->kind = 0;
     o->in_flight = true;
     ucp_request_param_t p{};
     p.op_attr_mask =
         UCP_OP_ATTR_FIELD_REQUEST | UCP_OP_ATTR_FIELD_CALLBACK | UCP_OP_ATTR_FIELD_USER_DATA;
     p.request = o;
-    p.cb.send = send_cb;
+    p.cb.send = credit_cb;
     p.user_data = o;
     auto *q = ucp_am_send_nbx(ep, wire::Credit, credit_header.data(), credit_header.size(), nullptr,
                               0, &p);
     if(!UCS_PTR_IS_PTR(q))
-        on_ctrl(o, UCS_PTR_STATUS(q));
+        on_credit(o, UCS_PTR_STATUS(q));
 }
 void Sub::on_recv(SubOpMeta *o, ucs_status_t st)
 {
@@ -537,30 +527,13 @@ void Sub::on_recv(SubOpMeta *o, ucs_status_t st)
     else if(!stop.load())
         fail("a frame transfer failed");
 }
-void Sub::on_ctrl(SubOpMeta *o, ucs_status_t st)
+void Sub::on_credit(SubOpMeta *o, ucs_status_t st)
 {
     if(!o->in_flight)
         return;
     o->in_flight = false;
-    if(o->kind == 0)
-    {
-        if(st != UCS_OK && !stop.load())
-            fail("Credit could not be sent");
-        return;
-    }
-    if(o->kind == 1)
-    {
-        if(st != UCS_OK)
-            fenced = false;
-        flush_done = true;
-        return;
-    }
-    if(o->kind == 2)
-    {
-        close_done = true;
-        ep = nullptr;
-        return;
-    }
+    if(st != UCS_OK && !stop.load())
+        fail("Credit could not be sent");
 }
 void Sub::fail(std::string_view why)
 {
@@ -801,7 +774,7 @@ void Sub::credit_pass()
         ++c;
     }
     credited = c;
-    if(c > credit_sent && !ctrl_op(0)->in_flight)
+    if(c > credit_sent && !credit_op()->in_flight)
     {
         credit_sent = c;
         send_credit(c);
@@ -858,71 +831,18 @@ void Sub::finish_close()
     }
     cancel_receives();
     auto hard = std::max(deadline_ns(close_by), now_ns()) + k_quarantine_ns;
-    bool force = !fenced;
-    if(!ep)
-        close_done = true;
     while(now_ns() < hard)
     {
         worker->progress();
         release_pass();
-        if(receiving == 0 && ep && !close_started)
-        {
-            auto *o = ctrl_op(force ? 2 : 1);
-            if(!o->in_flight)
-            {
-                o->kind = force ? 2 : 1;
-                o->in_flight = true;
-                ucp_request_param_t p{};
-                p.op_attr_mask = UCP_OP_ATTR_FIELD_REQUEST | UCP_OP_ATTR_FIELD_CALLBACK |
-                                 UCP_OP_ATTR_FIELD_USER_DATA |
-                                 (force ? UCP_OP_ATTR_FIELD_FLAGS : 0);
-                p.request = o;
-                p.cb.send = send_cb;
-                p.user_data = o;
-                if(force)
-                {
-                    p.flags = UCP_EP_CLOSE_FLAG_FORCE;
-                    close_started = true;
-                    auto *q = ucp_ep_close_nbx(ep, &p);
-                    if(!UCS_PTR_IS_PTR(q))
-                        on_ctrl(o, UCS_PTR_STATUS(q));
-                }
-                else
-                {
-                    auto *q = ucp_ep_flush_nbx(ep, &p);
-                    if(!UCS_PTR_IS_PTR(q))
-                        on_ctrl(o, UCS_PTR_STATUS(q));
-                }
-            }
-        }
-        if(receiving == 0 && ep && flush_done && !close_started)
-        {
-            force = now_ns() >= deadline_ns(close_by);
-            auto *o = ctrl_op(2);
-            if(!o->in_flight)
-            {
-                o->kind = 2;
-                o->in_flight = true;
-                ucp_request_param_t p{};
-                p.op_attr_mask = UCP_OP_ATTR_FIELD_REQUEST | UCP_OP_ATTR_FIELD_CALLBACK |
-                                 UCP_OP_ATTR_FIELD_USER_DATA |
-                                 (force ? UCP_OP_ATTR_FIELD_FLAGS : 0);
-                p.request = o;
-                p.cb.send = send_cb;
-                p.user_data = o;
-                if(force)
-                    p.flags = UCP_EP_CLOSE_FLAG_FORCE;
-                close_started = true;
-                auto *q = ucp_ep_close_nbx(ep, &p);
-                if(!UCS_PTR_IS_PTR(q))
-                    on_ctrl(o, UCS_PTR_STATUS(q));
-            }
-        }
-        if(receiving == 0 && close_done && !ctrl_op(0)->in_flight && !ctrl_op(1)->in_flight &&
-           !ctrl_op(2)->in_flight)
+        // The teardown starts once no receive is left. A Close the publisher did not answer
+        // fenced nothing, so the close does not wait for it.
+        if(receiving == 0 && !teardown.started())
+            teardown.start(std::exchange(ep, nullptr), false);
+        if(teardown.started())
+            teardown.step(!fenced || now_ns() >= deadline_ns(close_by));
+        if(teardown.done() && !credit_op()->in_flight)
             break;
-        if(now_ns() >= deadline_ns(close_by))
-            force = true;
         std::this_thread::yield();
     }
     queue.clear();
@@ -931,7 +851,7 @@ void Sub::finish_close()
         outcome = int(TangoUcx::Outcome::Cancelled);
         queue.signal();
     }
-    if(receiving || ep || ctrl_op(0)->in_flight || ctrl_op(1)->in_flight || ctrl_op(2)->in_flight)
+    if(receiving || !teardown.done() || credit_op()->in_flight)
     {
         quarantine_owner();
         return;

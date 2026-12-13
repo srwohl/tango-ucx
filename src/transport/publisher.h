@@ -282,17 +282,6 @@ enum class EndNotice : std::uint8_t
     Due,
     Sent
 };
-// How far a retiring session's endpoint has been torn down: flushed after its last send, then
-// closed (retire_pass). A late row is closed from any step before Closing, even with its flush
-// still in flight.
-enum class Teardown : std::uint8_t
-{
-    None,
-    Flushing,
-    Flushed,
-    Closing,
-    Closed
-};
 // Why a session retires. The cause decides the reason its End gives, whether it is sent End at
 // all, and whether it counts as failed (retirement() in instance.cpp).
 enum class RetireCause : std::uint8_t
@@ -323,7 +312,7 @@ struct PubRow
     EndNotice end = EndNotice::NotDue;
     Delivery delivery = Delivery::Latest;
     bool gpu = false;
-    Teardown teardown = Teardown::None;
+    ucp::Teardown teardown; // takes the endpoint once the row retires and End is settled
     wire::Reason reason = wire::FinishedReason;
     std::int64_t retired_ns = 0;
     ControlEntry *close_reply = nullptr;
@@ -758,7 +747,6 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     void publish_health();
     void retire(std::uint32_t, RetireCause);
     void send_end(std::uint32_t);
-    void start_teardown(std::uint32_t, OpKind);
     void send_frame(std::uint32_t, std::uint32_t, std::int64_t, int copy = -1);
     // Of each part, the revision a frame that names `revision` needs: the newest up to it.
     const std::vector<PartRevision> &parts_named(std::uint64_t revision);

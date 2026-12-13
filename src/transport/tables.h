@@ -543,7 +543,6 @@ struct SubOpMeta
 {
     void *owner = nullptr;
     std::uint32_t slot = 0;
-    std::uint8_t kind = 0;
     bool in_flight = false;
 };
 struct BatchRow
@@ -604,7 +603,8 @@ struct Sub final : Owner
     std::unique_ptr<ucp::Worker> worker;
     Region receive;
     ucp_ep_h ep = nullptr;
-    std::vector<std::byte> recv_ops, ctrl_ops;
+    std::vector<std::byte> recv_ops, credit_ops; // a receive per slot; one Credit send
+    ucp::Teardown teardown;
     std::uint32_t req = 0;
     std::array<std::byte, 4096> own_address{};
     std::uint16_t own_address_bytes = 0;
@@ -650,8 +650,7 @@ struct Sub final : Owner
     Closer closer;
     Deadline start_by{}, close_by{};
     std::atomic<bool> start_requested{false};
-    bool begun = false, started_sent = false, keep_rings = false, flush_done = false,
-         close_started = false, close_done = false;
+    bool begun = false, started_sent = false, keep_rings = false;
     Sub(Offer, SubscriptionOptions);
     ~Sub();
     void start_loop();
@@ -659,14 +658,14 @@ struct Sub final : Owner
     void setup();
     void begin();
     SubOpMeta *recv_op(std::uint32_t);
-    SubOpMeta *ctrl_op(unsigned);
+    SubOpMeta *credit_op();
     SubOpMeta *part_op(unsigned);
     void on_part_recv(SubOpMeta *, ucs_status_t);
     void part_landed(std::uint32_t part, PartRevision);
     std::shared_ptr<const PartsView> parts() const;
     void send_credit(std::uint64_t);
     void on_recv(SubOpMeta *, ucs_status_t);
-    void on_ctrl(SubOpMeta *, ucs_status_t);
+    void on_credit(SubOpMeta *, ucs_status_t);
     void fail(std::string_view);
     // Sets the outcome once, wakes the reader and tells the follower.
     void end_with(Outcome);

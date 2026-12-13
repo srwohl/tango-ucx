@@ -86,5 +86,33 @@ class Worker
     std::array<std::byte, 4096> address_{};
     std::size_t address_bytes_ = 0, max_am_header_ = 0;
 };
+// An endpoint's teardown, the same on both sides: a flush after the last send, then a close. A
+// late one closes at once by force, even with its flush in flight, and so does one whose flush
+// failed. UCX allocates the two requests and step() polls them, so no callback is needed. The
+// caller decides when to start, what late means, and when a teardown that is not done is overdue.
+class Teardown
+{
+  public:
+    // Takes the endpoint; a null one is done at once. force: the close does not wait for the
+    // peer, which the publisher needs because UCX keeps a gracefully closed endpoint, and the
+    // peer's shared memory mapped, until the worker is destroyed.
+    void start(ucp_ep_h ep, bool force) noexcept;
+    // Moves the teardown on; true when it did. Polls after the worker progressed.
+    bool step(bool late) noexcept;
+    bool started() const noexcept
+    {
+        return started_;
+    }
+    // The close completed, and no request of it is left.
+    bool done() const noexcept
+    {
+        return started_ && !ep_ && !flush_ && !close_;
+    }
+
+  private:
+    ucp_ep_h ep_ = nullptr;
+    ucs_status_ptr_t flush_ = nullptr, close_ = nullptr;
+    bool started_ = false, force_ = true, flushing_ = false, flushed_ = false, closing_ = false;
+};
 void check(ucs_status_t, const char *);
 } // namespace TangoUcx::transport::ucp

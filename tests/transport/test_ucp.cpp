@@ -191,6 +191,44 @@ TEST_CASE("a force close completes a pending receive; a clean remote close fires
     }
 }
 
+TEST_CASE("an endpoint teardown flushes before it closes; a late one closes at once by force")
+{
+    std::vector<std::byte> big(4 << 20, std::byte{4});
+    SECTION("a flushed teardown delivers the last send, and a clean close fires no PEER error")
+    {
+        Pair pair("TANGO_UCX_UCX_TLS");
+        pair.send(0, big, UCP_AM_SEND_FLAG_RNDV);
+        ucp::Teardown teardown;
+        teardown.start(std::exchange(pair.ab, nullptr), false);
+        REQUIRE(pair.until([&] { return teardown.step(false), teardown.done(); }));
+        REQUIRE(pair.until([&] { return pair.settled(); }));
+        CHECK(pair.out[0].op.status == UCS_OK);
+        CHECK(pair.in[0].data == big);
+        pair.until([] { return false; }, 1);
+        CHECK(peer_errors.empty());
+    }
+    SECTION("a late teardown does not wait for a send in flight")
+    {
+        Pair pair("TANGO_UCX_UCX_TLS"); // over TCP, rendezvous data moves only as the sender runs
+        pair.send(0, big, UCP_AM_SEND_FLAG_RNDV);
+        REQUIRE(pair.until([&] { return pair.rndv == 1; }));
+        ucp::Teardown teardown;
+        teardown.start(std::exchange(pair.ab, nullptr), false);
+        CHECK(teardown.step(true));
+        REQUIRE(pair.until([&] { return teardown.step(true), teardown.done(); }));
+        REQUIRE(pair.until([&] { return pair.out[0].op.finished; }));
+        CHECK(pair.out[0].op.status != UCS_OK);
+    }
+    SECTION("a teardown of no endpoint is done at once")
+    {
+        ucp::Teardown teardown;
+        CHECK_FALSE(teardown.done());
+        teardown.start(nullptr, true);
+        CHECK(teardown.done());
+        CHECK_FALSE(teardown.step(false));
+    }
+}
+
 TEST_CASE("UCX applies TANGO_UCX_UCX_* and plain UCX_* settings, and reports its memory hooks")
 {
     using namespace TangoUcx;

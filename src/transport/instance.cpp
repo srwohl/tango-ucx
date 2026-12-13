@@ -397,20 +397,6 @@ void Pub::send_end(std::uint32_t row_index)
     if(row.state == SessionState::Ready)
         row.state = SessionState::Ended;
 }
-// The close is forced because UCX keeps a gracefully closed endpoint that its peer connected back
-// to, with the peer's shared memory mapped, until the worker is destroyed.
-void Pub::start_teardown(std::uint32_t row_index, OpKind kind)
-{
-    assert(kind == OpKind::Flush || kind == OpKind::Close);
-    auto &operation = *operations.control(row_index, kind); // teardown starts each step once
-    assert(!operation.in_flight);
-    auto &row = rows[row_index];
-    row.teardown = kind == OpKind::Flush ? Teardown::Flushing : Teardown::Closing;
-    auto params = prepare(operation, kind == OpKind::Close ? UCP_EP_CLOSE_FLAG_FORCE : 0);
-    complete_if_done(operation, kind == OpKind::Flush ? ucp_ep_flush_nbx(row.ep, &params)
-                                                      : ucp_ep_close_nbx(row.ep, &params));
-}
-
 const std::vector<PartRevision> &Pub::parts_named(std::uint64_t revision)
 {
     if(named_for == revision && revision != UINT64_MAX)
@@ -599,14 +585,6 @@ void Pub::on_control(OpMeta *operation, ucs_status_t status)
                 retire(row_index, RetireCause::TransportFailed);
             return;
         }
-        case OpKind::Flush:
-            if(row.teardown == Teardown::Flushing) // a late close may have overtaken it
-                row.teardown = Teardown::Flushed;
-            return;
-        case OpKind::Close:
-            row.teardown = Teardown::Closed;
-            row.ep = nullptr;
-            return;
         case OpKind::Frame:
             return;
     }
@@ -1023,23 +1001,16 @@ bool Pub::retire_pass(std::int64_t now)
             continue;
         }
         bool late = now - row.retired_ns > k_close_ns;
-        bool unclosed = row.ep && row.teardown < Teardown::Closing;
-        bool idle = row.in_flight == 0;
-        // A flush follows the row's last send and a close follows the flush. A late row is
-        // closed at once, whatever it still has in flight.
-        if(unclosed && (late || (row.teardown == Teardown::Flushed && idle)))
+        // The teardown starts after the row's last send, or at once when the row is late, whatever
+        // it still has in flight. The close is forced (ucp::Teardown::start).
+        if(!row.teardown.started() && (late || row.in_flight == 0))
         {
-            start_teardown(row_index, OpKind::Close);
+            row.teardown.start(std::exchange(row.ep, nullptr), true);
             work = true;
         }
-        else if(unclosed && row.teardown == Teardown::None && idle)
-        {
-            start_teardown(row_index, OpKind::Flush);
-            work = true;
-        }
-        if(row.teardown == Teardown::Closed && row.in_flight == 0 &&
-           !operations.control(row_index, OpKind::Flush)->in_flight &&
-           !operations.control(row_index, OpKind::Close)->in_flight)
+        if(row.teardown.started() && (late || row.in_flight == 0))
+            work |= row.teardown.step(late);
+        if(row.teardown.done() && row.in_flight == 0)
         {
             if(row.close_reply)
             {
@@ -1048,11 +1019,10 @@ bool Pub::retire_pass(std::int64_t now)
             }
             row.state = SessionState::Free;
             row.end = EndNotice::NotDue;
-            row.teardown = Teardown::None;
+            row.teardown = {};
             work = true;
         }
-        else if(row.teardown >= Teardown::Closing &&
-                now - row.retired_ns > k_close_ns + k_quarantine_ns)
+        else if(row.teardown.started() && now - row.retired_ns > k_close_ns + k_quarantine_ns)
         {
             quarantine_owner();
             return work;

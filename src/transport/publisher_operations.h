@@ -20,9 +20,7 @@ enum class OpKind : std::uint8_t
     Frame,
     Ready,
     End,
-    Part,
-    Flush,
-    Close
+    Part
 };
 struct OpMeta
 {
@@ -88,8 +86,7 @@ class PublisherOperations
     }
 
   private:
-    static constexpr std::array control_kinds{OpKind::Ready, OpKind::End, OpKind::Part,
-                                              OpKind::Flush, OpKind::Close};
+    static constexpr std::array control_kinds{OpKind::Ready, OpKind::End, OpKind::Part};
     std::vector<std::byte> storage;
     std::uint64_t frame_count = 0;
     std::uint32_t slot_count = 0, row_count = 0, op_stride = 0, request_bytes = 0, header_bytes = 0;

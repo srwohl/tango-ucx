@@ -5,6 +5,7 @@
 #include <ucm/api/ucm.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,70 @@
 
 namespace TangoUcx::transport::ucp
 {
+namespace
+{
+// A request UCX completed at once is no request: it gives its status instead. One in flight is
+// polled, and freed once it completes. True when it has completed, with its status.
+bool completed(ucs_status_ptr_t &request, ucs_status_t &status) noexcept
+{
+    if(!UCS_PTR_IS_PTR(request))
+        status = UCS_PTR_STATUS(request);
+    else if((status = ucp_request_check_status(request)) == UCS_INPROGRESS)
+        return false;
+    else
+        ucp_request_free(request);
+    request = nullptr;
+    return true;
+}
+} // namespace
+void Teardown::start(ucp_ep_h ep, bool force) noexcept
+{
+    assert(!started_);
+    started_ = true;
+    ep_ = ep;
+    force_ = force;
+}
+bool Teardown::step(bool late) noexcept
+{
+    assert(started_);
+    bool moved = false;
+    ucs_status_t status = UCS_OK;
+    if(flush_ && completed(flush_, status))
+    {
+        flushed_ = moved = true;
+        if(status != UCS_OK) // the peer may not have everything: do not wait for it
+            force_ = true;
+    }
+    if(close_ && completed(close_, status))
+    {
+        ep_ = nullptr;
+        moved = true;
+    }
+    if(!ep_ || closing_)
+        return moved;
+    ucp_request_param_t params{};
+    if(!flushing_ && !late)
+    {
+        flushing_ = moved = true;
+        flush_ = ucp_ep_flush_nbx(ep_, &params);
+        if(!UCS_PTR_IS_PTR(flush_) && completed(flush_, status))
+        {
+            flushed_ = true;
+            if(status != UCS_OK)
+                force_ = true;
+        }
+    }
+    if(late || flushed_)
+    {
+        closing_ = moved = true;
+        params.op_attr_mask = UCP_OP_ATTR_FIELD_FLAGS;
+        params.flags = force_ || late ? UCP_EP_CLOSE_FLAG_FORCE : 0;
+        close_ = ucp_ep_close_nbx(ep_, &params);
+        if(!UCS_PTR_IS_PTR(close_) && completed(close_, status))
+            ep_ = nullptr;
+    }
+    return moved;
+}
 void check(ucs_status_t s, const char *what)
 {
     if(s != UCS_OK)
