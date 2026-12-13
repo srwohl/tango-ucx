@@ -79,11 +79,14 @@ def subscribe(
     label="",
     progress_cpu=-1,
     net_devices="",
+    follow=False,
     timeout=5.0,
 ):
     """Opens a session of `delivery` on the device, a name or a tango.DeviceProxy. A puller takes
     `range` frames at each of its turns: at least 1 for PULL, and 0 for the others. `max_rate` is
-    LATEST's only. `timeout` bounds the wait for the Open."""
+    LATEST's only. With `follow` the subscription goes on from series to series of the device:
+    Subscription.next moves to the next. `timeout` bounds the wait for the Open, and with `follow`
+    for a series the subscription can join."""
     if not isinstance(delivery, Delivery):
         raise ValueError("delivery must be a tango_ucx.Delivery")
     if isinstance(range, bool) or not isinstance(range, int) or range < 0:
@@ -113,6 +116,8 @@ def subscribe(
         raise ValueError("net_devices must be a string without NUL")
     if net_devices:
         native_options["net_devices"] = net_devices
+    if not isinstance(follow, bool):
+        raise ValueError("follow must be a bool")
     timeout = _seconds(timeout, "timeout")
 
     _core = importlib.import_module("tango_ucx._core")
@@ -125,6 +130,7 @@ def subscribe(
         max_rate,
         allow_gpu_over_tcp,
         label,
+        follow,
         timeout,
         **native_options,
     )
@@ -242,6 +248,13 @@ class Subscription(AsyncSubscription):
     def read(self, timeout=None):
         batch = self._native.read(timeout=timeout)
         return None if batch is None else Batch(batch)
+
+    def next(self, timeout=None):
+        """Following: moves to the next series, closing this one; batches already read stay
+        valid. An every subscription joined it ahead; pull and latest join it here. A series not
+        joined shows as instance_number jumping by more than one. False when no series came within
+        `timeout` seconds, and always without follow. Iterating a subscription reads one series."""
+        return self._native.next(timeout)
 
     def leave(self, timeout=5.0):
         """A puller leaves the set: it takes no new range, receives the rest of the range it is

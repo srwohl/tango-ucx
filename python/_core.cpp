@@ -663,6 +663,13 @@ class PythonSubscription
         subscription_.leave(deadline);
     }
 
+    bool next(py::handle timeout)
+    {
+        const auto deadline = read_deadline(timeout);
+        py::gil_scoped_release release;
+        return subscription_.next(deadline);
+    }
+
   private:
     Subscription subscription_;
     int gpu_;
@@ -677,12 +684,12 @@ class PythonSubscription
     throw std::runtime_error(why);
 }
 
-// Discovery, Open and Close are the C++ library's: Python writes no document.
+// Discovery, Open and Close, and following, are the C++ library's: Python writes no document.
 std::shared_ptr<PythonSubscription>
 python_subscribe(const std::string &device, py::handle delivery, py::handle budget,
                  py::handle batch, py::handle max_wait_seconds, py::handle max_rate,
-                 py::handle allow_gpu_over_tcp, py::handle label, double timeout, int gpu,
-                 std::uint32_t range, int pinned, int progress_cpu, py::handle net_devices)
+                 py::handle allow_gpu_over_tcp, py::handle label, bool follow, double timeout,
+                 int gpu, std::uint32_t range, int pinned, int progress_cpu, py::handle net_devices)
 {
     const auto delivery_name = require_string(delivery, "delivery");
     SubscriptionOptions options;
@@ -718,6 +725,7 @@ python_subscribe(const std::string &device, py::handle delivery, py::handle budg
     options.pinned = pinned;
     options.progress_cpu = progress_cpu;
     options.net_devices = require_string(net_devices, "net_devices");
+    options.follow = follow;
 
     const auto deadline = deadline_after(timeout);
     std::optional<Subscription> subscription;
@@ -775,12 +783,14 @@ PYBIND11_MODULE(_core, module)
         .def_property_readonly("description", &PythonSubscription::description)
         .def_property_readonly("instance_number", &PythonSubscription::instance_number)
         .def("health", &PythonSubscription::health)
+        .def("next", &PythonSubscription::next, py::arg("timeout") = py::none())
         .def("leave", &PythonSubscription::leave, py::arg("timeout") = 5.0)
         .def("close", &PythonSubscription::close, py::arg("timeout") = 5.0);
 
     module.def("subscribe", &python_subscribe, py::arg("device"), py::arg("delivery"),
                py::arg("budget"), py::arg("batch"), py::arg("max_wait_seconds"),
                py::arg("max_rate"), py::arg("allow_gpu_over_tcp"), py::arg("label"),
-               py::arg("timeout") = 5.0, py::arg("gpu") = -1, py::arg("range") = 0,
-               py::arg("pinned") = -1, py::arg("progress_cpu") = -1, py::arg("net_devices") = "");
+               py::arg("follow") = false, py::arg("timeout") = 5.0, py::arg("gpu") = -1,
+               py::arg("range") = 0, py::arg("pinned") = -1, py::arg("progress_cpu") = -1,
+               py::arg("net_devices") = "");
 }

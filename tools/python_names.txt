@@ -21,6 +21,7 @@ allow_gpu_over_tcp
 label
 progress_cpu
 net_devices
+follow
 timeout
 
 # Subscription, and the callbacks helper it returns
@@ -30,6 +31,7 @@ outcome
 description
 instance_number
 health
+next
 leave
 close
 callbacks

@@ -216,6 +216,28 @@ def test_nodb_every_iterates_each_frame_in_order_then_stops_at_end(server):
         assert health["transport"]
 
 
+def test_nodb_follow_reads_each_series_in_turn_and_tells_a_stopped_one(server):
+    import tango
+
+    proxy = tango.DeviceProxy(server[1])
+    proxy.set_timeout_millis(10_000)
+    with tango_ucx.subscribe(proxy, batch=4, max_wait=0.05, follow=True) as subscription:
+        first = subscription.instance_number
+        assert subscription.next(timeout=0) is False  # no next series while this one runs
+        proxy.command_inout("Start", 10)
+        assert _indices(subscription) == list(range(10))
+        assert subscription.outcome == "end"
+
+        proxy.command_inout("Begin")
+        assert subscription.next(timeout=10) is True
+        assert subscription.instance_number == first + 1
+        assert proxy.command_inout("Publish", 3) == 3
+        proxy.command_inout("Stop")
+        assert _indices(subscription) == [0, 1, 2]  # frame indices count from 0 in each series
+        assert subscription.outcome == "cancelled"
+        assert subscription.next(timeout=1) is False
+
+
 def test_nodb_pullers_share_the_frames_a_range_at_a_time_and_stop_at_end(server):
     import tango
 

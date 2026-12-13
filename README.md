@@ -71,6 +71,18 @@ fill a batch. Latest also accepts `max_rate` in frames per second.
 Async iteration and callback delivery are available on the same subscription.
 Iteration raises `tango_ucx.Failed` on failure. `outcome` and `health()` report how it ended.
 
+With `follow=True` a subscription goes on from series to series of the device. Iterating it
+reads one series, and `next(timeout)` moves to the next, or returns `False` when none came:
+
+```python
+with tango_ucx.subscribe("example/detector/1", follow=True) as subscription:
+    while True:
+        for batch in subscription:
+            save(batch)
+        if not subscription.next(timeout=60):
+            break
+```
+
 ### Payloads and ownership
 
 Array streams expose read-only NumPy payloads through `batch.array`. Opaque streams
