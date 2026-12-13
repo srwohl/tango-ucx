@@ -17,8 +17,7 @@ namespace
 {
 using json = nlohmann::ordered_json;
 constexpr std::string_view k_open = "tango-ucx-open", k_close = "tango-ucx-close",
-                           k_reply = "tango-ucx-reply", k_stream = "tango-ucx-stream",
-                           k_sessions = "tango-ucx-sessions";
+                           k_reply = "tango-ucx-reply", k_stream = "tango-ucx-stream";
 // By Delivery.
 constexpr std::array<std::string_view, 3> k_delivery_names{"every", "latest", "pull"};
 constexpr std::array<std::string_view, 11> k_element_names{
@@ -175,6 +174,10 @@ std::string_view status_name(Status s)
 {
     return s < k_status_names.size() ? k_status_names[s] : "malformed";
 }
+std::string_view delivery_name(Delivery d)
+{
+    return k_delivery_names.at(std::size_t(d));
+}
 std::string format(const OpenMessage &m)
 {
     json j = {{"interface", interface(k_open)},
@@ -235,38 +238,6 @@ bool valid_text(std::string_view text)
     // A byte that is not UTF-8 is replaced when the text is dumped, so it reads back changed.
     return text.size() <= k_max_text &&
            json::parse(dump(json(std::string(text)))).get<std::string>() == text;
-}
-std::string format(const SessionsMessage &m)
-{
-    auto sessions = json::array();
-    for(const auto &r : m.sessions)
-        sessions.push_back(json{{"ordinal", r.ordinal},
-                                {"label", r.label},
-                                {"delivery", k_delivery_names.at(std::size_t(r.delivery))},
-                                {"state", r.retiring ? "retiring" : "ready"},
-                                {"depth", r.depth},
-                                {"room", r.room},
-                                {"sent", r.sent},
-                                {"skipped", r.skipped},
-                                {"transfer_max_us", r.transfer_max_us},
-                                {"transport", r.transport},
-                                {"passes", r.passes}});
-    return dump({{"interface", interface(k_sessions)},
-                 {"instance_id", m.instance_id},
-                 {"missing", m.missing},
-                 {"sessions", std::move(sessions)}});
-}
-std::string format(const Topology &topology)
-{
-    auto devices = json::array();
-    for(const auto &device : topology.network_devices)
-        devices.push_back(json{{"name", device.name}, {"numa_node", device.numa_node}});
-    return dump({{"cpu", topology.cpu},
-                 {"numa_node", topology.numa_node},
-                 {"ring_numa_node", topology.ring_numa_node},
-                 {"allowed_cpus", topology.allowed_cpus},
-                 {"sibling_cpus", topology.sibling_cpus},
-                 {"network_devices", std::move(devices)}});
 }
 Status parse(std::string_view doc, StreamMessage &m)
 {

@@ -118,37 +118,17 @@ struct StreamMessage
     // 0: the publisher did not say.
     std::uint64_t instance_number = 0;
 };
-// The UcxSessions attribute: the sessions of one Health sample.
-struct SessionRow
-{
-    std::uint32_t ordinal = 0;
-    std::string label;
-    Delivery delivery = Delivery::Latest;
-    bool retiring = false;
-    std::uint32_t depth = 0, room = 0;
-    std::uint64_t sent = 0, skipped = 0, transfer_max_us = 0;
-    std::string transport;
-    std::uint64_t passes = 0; // a puller's: the turns it was passed over
-};
-struct SessionsMessage
-{
-    std::uint64_t instance_id = 0;
-    std::vector<SessionRow> sessions;
-    std::uint64_t missing = 0; // the frames no puller of the set received
-};
-
 std::string format(const OpenMessage &);
 std::string format(const CloseMessage &);
 std::string format(const Reply &);
 std::string format(const StreamMessage &);
-std::string format(const SessionsMessage &);
-std::string format(const Topology &);
 Status parse(std::string_view, Request &);
 bool parse(std::string_view, Reply &);
 Status parse(std::string_view, StreamMessage &);
 // Whether UcxStream carries a text unchanged. It must be UTF-8 and no longer than k_max_text.
 bool valid_text(std::string_view);
 std::string_view status_name(Status);
+std::string_view delivery_name(Delivery);
 
 // Data plane: fixed little-endian structs; the active-message id is the type. A field keeps its
 // offset for good, and new fields go at the end: a decoder accepts a message longer than it knows

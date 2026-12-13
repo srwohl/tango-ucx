@@ -147,7 +147,7 @@ void install_ucx_attributes(std::vector<Tango::Attr *> &list)
     add(list, new DocumentAttr("UcxStream", transport::ucx_stream),
         "The UCX stream: a tango-ucx-stream JSON document");
     add(list, new DocumentAttr("UcxSessions", transport::ucx_sessions),
-        "The sessions, sampled with Health: a tango-ucx-sessions JSON document");
+        "The sessions, sampled with Health, as JSON: a diagnostic, outside the wire contract");
     add(list, new DocumentAttr("UcxTopology", transport::ucx_topology),
         "Publisher topology sampled on its progress thread: CPU, NUMA, ring and network devices "
         "as JSON");

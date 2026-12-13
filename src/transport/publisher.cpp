@@ -5,6 +5,8 @@
 #include "publisher.h"
 #include "trace.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -288,21 +290,50 @@ std::string ucx_stream(const Publisher &publisher)
 {
     return wire::format(required_instance(publisher.p_)->stream_message());
 }
-// Formatted on the calling thread, from the loop's fixed Health copy.
+// UcxSessions and UcxTopology are diagnostics, not the wire: their keys may change in any
+// release, and no subscriber reads them. A label is any bytes, so they are dumped with what is
+// not UTF-8 replaced.
+namespace
+{
+using Json = nlohmann::ordered_json;
+std::string dump(const Json &j)
+{
+    return j.dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+} // namespace
+// Written on the calling thread, from the loop's fixed Health copy.
 std::string ucx_sessions(const Publisher &publisher)
 {
     auto pub = required_instance(publisher.p_);
     auto observation = pub->health_copy.read();
-    wire::SessionsMessage sessions_message{pub->instance_id, {}, observation.missing};
+    auto sessions = Json::array();
     for(const auto &row : std::span(observation.rows).first(observation.count))
-        sessions_message.sessions.push_back(
-            {row.ordinal, std::string(row.label.view()), row.delivery, row.retiring, row.depth,
-             row.room, row.sent, row.skipped, std::uint64_t(row.transfer_max_ns) / 1000,
-             std::string(row.transport.view()), row.passes});
-    return wire::format(sessions_message);
+        sessions.push_back(Json{{"ordinal", row.ordinal},
+                                {"label", row.label.view()},
+                                {"delivery", wire::delivery_name(row.delivery)},
+                                {"state", row.retiring ? "retiring" : "ready"},
+                                {"depth", row.depth},
+                                {"room", row.room},
+                                {"sent", row.sent},
+                                {"skipped", row.skipped},
+                                {"transfer_max_us", std::uint64_t(row.transfer_max_ns) / 1000},
+                                {"transport", row.transport.view()},
+                                {"passes", row.passes}});
+    return dump({{"instance_id", pub->instance_id},
+                 {"missing", observation.missing},
+                 {"sessions", std::move(sessions)}});
 }
 std::string ucx_topology(const Publisher &publisher)
 {
-    return wire::format(publisher.health().topology);
+    const auto topology = publisher.health().topology;
+    auto devices = Json::array();
+    for(const auto &device : topology.network_devices)
+        devices.push_back(Json{{"name", device.name}, {"numa_node", device.numa_node}});
+    return dump({{"cpu", topology.cpu},
+                 {"numa_node", topology.numa_node},
+                 {"ring_numa_node", topology.ring_numa_node},
+                 {"allowed_cpus", topology.allowed_cpus},
+                 {"sibling_cpus", topology.sibling_cpus},
+                 {"network_devices", std::move(devices)}});
 }
 } // namespace TangoUcx::transport

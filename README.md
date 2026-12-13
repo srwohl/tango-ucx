@@ -224,7 +224,8 @@ outcome changes update immediately. Topology is sampled at setup and once a seco
 Ring sampling does not fault pages in, and a single sampled node does not establish
 placement of the whole ring. Observed network devices do not establish which rails
 carry payload traffic. Local sessions can report no NIC.
-The read-only Tango attribute `UcxTopology` returns the publisher's snapshot.
+The read-only Tango attribute `UcxTopology` returns the publisher's snapshot. It and
+`UcxSessions` are diagnostics, outside the wire contract: their keys may change in any release.
 
 ```python
 import json

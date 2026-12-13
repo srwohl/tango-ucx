@@ -9,8 +9,10 @@
 #   - a removed entry becomes `retired` and its name is never used again.
 #
 # key <document> <name> <type>             a JSON key; documents: open close reply stream
-#                                          sessions (sessions.row: each entry of "sessions")
-#                                          topology (topology.device: each network device)
+#
+# The contract is these four documents and the four data-plane messages. UcxSessions and
+# UcxTopology are diagnostics outside it, written in publisher.cpp: their keys may change in any
+# release.
 # enum <name> <value>                      sent by name, never by number
 # field <message> <offset> <name> <type>   a little-endian data-plane field; `reserved` is
 #                                          zero when sent and ignored when read
@@ -51,36 +53,9 @@ key stream allow_every bool
 key stream max_sessions u32
 key stream application_text string
 
-key sessions interface string
-key sessions instance_id u64
-key sessions missing u64
-key sessions sessions list:sessions.row
-key sessions.row ordinal u32
-key sessions.row label string
-key sessions.row delivery enum:delivery
-key sessions.row state enum:state
-key sessions.row depth u32
-key sessions.row room u32
-key sessions.row sent u64
-key sessions.row skipped u64
-key sessions.row transfer_max_us u64
-key sessions.row transport string
-key sessions.row passes u64
-
-key topology cpu i32
-key topology numa_node i32
-key topology ring_numa_node i32
-key topology allowed_cpus string
-key topology sibling_cpus string
-key topology network_devices list:topology.device
-key topology.device name string
-key topology.device numa_node i32
-
 enum delivery every
 enum delivery latest
 enum delivery pull
-enum state ready
-enum state retiring
 enum element u8
 enum element u16
 enum element u32
