@@ -240,7 +240,7 @@ TEST_CASE("a frame that arrives eager on a GPU subscription is refused")
     auto sub = std::move(pending).start(peer.accept(pending.open_message()), test::deadline(), {});
     wire::FrameMessage f{peer.session, 0, 128, 0, 1};
     f.record_bytes = 8;
-    std::array<std::byte, 48> header;
+    std::array<std::byte, 56> header;
     wire::encode_into(header, f);
     peer.send(wire::Frame, header, filled(std::byte{0}));
     CHECK(peer.progress_until([&] { return sub.outcome() == Outcome::Failed; }));

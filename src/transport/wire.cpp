@@ -365,7 +365,7 @@ bool decode(std::span<const std::byte> b, SessionMessage &m)
 }
 std::size_t encode_into(std::span<std::byte> b, const FrameMessage &m)
 {
-    std::size_t fixed = m.packed ? 48 : 40;
+    constexpr auto fixed = k_frame_fixed_bytes;
     auto n = fixed + m.record_bytes;
     if(m.record_bytes > m.record.size() || b.size() < n)
         return 0;
@@ -374,14 +374,13 @@ std::size_t encode_into(std::span<std::byte> b, const FrameMessage &m)
     put64(b.data() + 16, m.payload_bytes);
     put64(b.data() + 24, m.index);
     put64(b.data() + 32, m.timestamp_ns);
-    if(m.packed)
-        put64(b.data() + 40, m.position);
+    put64(b.data() + 40, m.position);
     std::memcpy(b.data() + fixed, m.record.data(), m.record_bytes);
     return n;
 }
-bool decode(std::span<const std::byte> b, std::size_t record_bytes, bool packed, FrameMessage &m)
+bool decode(std::span<const std::byte> b, std::size_t record_bytes, FrameMessage &m)
 {
-    std::size_t fixed = packed ? 48 : 40;
+    constexpr auto fixed = k_frame_fixed_bytes;
     if(record_bytes > m.record.size() || b.size() < fixed + record_bytes)
         return false;
     m.session = get64(b.data());
@@ -389,8 +388,7 @@ bool decode(std::span<const std::byte> b, std::size_t record_bytes, bool packed,
     m.payload_bytes = get64(b.data() + 16);
     m.index = get64(b.data() + 24);
     m.timestamp_ns = get64(b.data() + 32);
-    m.packed = packed;
-    m.position = packed ? get64(b.data() + 40) : 0;
+    m.position = get64(b.data() + 40);
     m.record_bytes = std::uint16_t(record_bytes);
     std::memcpy(m.record.data(), b.data() + fixed, record_bytes);
     return true;
@@ -405,9 +403,9 @@ std::array<std::byte, 24> encode(const CreditMessage &m)
 }
 bool decode(std::span<const std::byte> b, CreditMessage &m)
 {
-    if(b.size() < 16)
+    if(b.size() < 24)
         return false;
-    m = {get64(b.data()), get64(b.data() + 8), b.size() >= 24 ? get64(b.data() + 16) : 0};
+    m = {get64(b.data()), get64(b.data() + 8), get64(b.data() + 16)};
     return true;
 }
 std::array<std::byte, 40> encode(const EndMessage &m)

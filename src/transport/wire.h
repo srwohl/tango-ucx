@@ -17,7 +17,7 @@ namespace TangoUcx::wire
 // this version, so builds that differ refuse each other instead of misreading. From 1.0, a minor
 // only adds keys and any minor of the same major is accepted.
 inline constexpr std::uint8_t k_major = 0;
-inline constexpr std::uint8_t k_minor = 3;
+inline constexpr std::uint8_t k_minor = 4;
 inline constexpr std::size_t k_max_document = 16 * 1024;
 // An application text of this many bytes fits a document even when every byte is escaped.
 inline constexpr std::size_t k_max_text = 2048;
@@ -151,18 +151,19 @@ struct SessionMessage
 {
     std::uint64_t session = 0;
 };
+// One layout for every stream: 48 bytes, then the record. `position` is where a packed ring's
+// frame is placed, counted from the session's first byte, so its subscriber takes nothing from
+// the order of arrival. An array stream's frame has a slot of its own and states 0.
 struct FrameMessage
 {
-    std::uint64_t session = 0, sequence = 0, payload_bytes = 0, index = 0, timestamp_ns = 0;
+    std::uint64_t session = 0, sequence = 0, payload_bytes = 0, index = 0, timestamp_ns = 0,
+                  position = 0;
     std::array<std::byte, 1024> record{};
     std::uint16_t record_bytes = 0;
-    // A packed ring's frame states where it is placed, counted from the session's first byte:
-    // 8 bytes more, before the record. Its subscriber takes nothing from the order of arrival.
-    bool packed = false;
-    std::uint64_t position = 0;
 };
-// `bytes` is where the last credited frame ends in a packed ring, counted from the session's
-// first byte; an array stream's Credit is the first 16 bytes.
+inline constexpr std::size_t k_frame_fixed_bytes = 48;
+// One layout for every stream: 24 bytes. `bytes` is where the last credited frame ends in a
+// packed ring, counted from the session's first byte; an array stream's Credit states 0.
 struct CreditMessage
 {
     std::uint64_t session = 0, credit = 0, bytes = 0;
@@ -183,7 +184,7 @@ std::array<std::byte, 8> encode(const SessionMessage &);
 bool decode(std::span<const std::byte>, SessionMessage &);
 std::size_t encode_into(std::span<std::byte>, const FrameMessage &);
 // packed: the stream is opaque, so its frames have their position, 8 bytes more.
-bool decode(std::span<const std::byte>, std::size_t record_bytes, bool packed, FrameMessage &);
+bool decode(std::span<const std::byte>, std::size_t record_bytes, FrameMessage &);
 std::array<std::byte, 24> encode(const CreditMessage &);
 bool decode(std::span<const std::byte>, CreditMessage &);
 std::array<std::byte, 40> encode(const EndMessage &);

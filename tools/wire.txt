@@ -107,17 +107,17 @@ enum status range
 
 # Ready (SessionMessage), 8 bytes.
 field SessionMessage 0 session u64
-# Frame, 40 bytes then the record; an opaque stream's has its position first, 48 bytes.
+# Frame, 48 bytes then the record, for every stream.
 field FrameMessage 0 session u64
 field FrameMessage 8 sequence u64
 field FrameMessage 16 payload_bytes u64
 field FrameMessage 24 index u64
 field FrameMessage 32 timestamp_ns u64
-field FrameMessage 40 position u64         # opaque streams only
-# Credit, 24 bytes; an array stream's may be the first 16.
+field FrameMessage 40 position u64         # a packed ring's placement; 0 in any other
+# Credit, 24 bytes, for every stream.
 field CreditMessage 0 session u64
 field CreditMessage 8 credit u64
-field CreditMessage 16 bytes u64
+field CreditMessage 16 bytes u64           # a packed ring's; 0 in any other
 # End, 40 bytes.
 field EndMessage 0 session u64
 field EndMessage 8 sequences u64

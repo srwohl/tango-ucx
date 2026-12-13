@@ -75,11 +75,11 @@ ucs_status_t on_frame(void *arg, const void *h, size_t hn, void *data, size_t n,
     auto rndv = (param->recv_attr & UCP_AM_RECV_ATTR_FLAG_RNDV) != 0;
     wire::FrameMessage f;
     const auto &sizes = s->plan.sizes;
-    bool valid = wire::decode({static_cast<const std::byte *>(h), hn}, sizes.padded_field_bytes,
-                              sizes.opaque, f) &&
-                 f.session == s->session && f.payload_bytes == n && f.sequence >= s->credited &&
-                 !(s->plan.gpu && !rndv) && f.sequence < s->credited + s->plan.ring_depth &&
-                 !s->rings->bit_test(s->rings->busy, f.sequence % s->plan.ring_depth);
+    bool valid =
+        wire::decode({static_cast<const std::byte *>(h), hn}, sizes.padded_field_bytes, f) &&
+        f.session == s->session && f.payload_bytes == n && f.sequence >= s->credited &&
+        !(s->plan.gpu && !rndv) && f.sequence < s->credited + s->plan.ring_depth &&
+        !s->rings->bit_test(s->rings->busy, f.sequence % s->plan.ring_depth);
     auto k = std::uint32_t(f.sequence % s->plan.ring_depth);
     auto at = std::uint64_t(k) * sizes.frame_bytes;
     if(valid && sizes.opaque)
@@ -88,11 +88,11 @@ ucs_status_t on_frame(void *arg, const void *h, size_t hn, void *data, size_t n,
         // returned, whole before the ring's end, and on no frame held.
         auto ring = s->plan.payload_bytes;
         at = f.position;
-        valid = f.packed && n && n <= sizes.frame_bytes && at >= s->freed &&
-                at - s->freed <= ring - n && at % ring + n <= ring && s->fits(f.sequence, at, n);
+        valid = n && n <= sizes.frame_bytes && at >= s->freed && at - s->freed <= ring - n &&
+                at % ring + n <= ring && s->fits(f.sequence, at, n);
     }
     else
-        valid = valid && !f.packed && n == sizes.frame_bytes;
+        valid = valid && f.position == 0 && n == sizes.frame_bytes; // a slot of its own
     if(!valid)
     {
         s->fail("the publisher sent an invalid frame");
@@ -395,8 +395,8 @@ void Sub::send_credit(std::uint64_t credit)
     p.request = o;
     p.cb.send = send_cb;
     p.user_data = o;
-    auto *q = ucp_am_send_nbx(ep, wire::Credit, credit_header.data(), plan.sizes.opaque ? 24 : 16,
-                              nullptr, 0, &p);
+    auto *q = ucp_am_send_nbx(ep, wire::Credit, credit_header.data(), credit_header.size(), nullptr,
+                              0, &p);
     if(!UCS_PTR_IS_PTR(q))
         on_ctrl(o, UCS_PTR_STATUS(q));
 }

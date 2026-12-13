@@ -110,12 +110,11 @@ Sizes sizes_of(const Description &d)
     if(d.field_bytes > 1024)
         throw std::invalid_argument("application fields over 1,024 bytes");
     auto padded = std::uint32_t(align(d.field_bytes, 8));
-    // An opaque frame's header has its position in the packed ring: 8 bytes more.
     return {n,
             d.field_bytes,
             padded,
             Record::k_fields + padded,
-            std::uint32_t((opaque ? 48 : 40) + padded),
+            std::uint32_t(wire::k_frame_fixed_bytes + padded),
             opaque};
 }
 

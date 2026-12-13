@@ -74,11 +74,11 @@ struct FakePublisher
         auto reply = peer.accept(pending.open_message());
         sub = std::move(pending).start(reply, in(), {});
     }
-    void frame(std::uint64_t sequence, std::uint64_t session_offset = 0)
+    void frame(std::uint64_t sequence, std::uint64_t session_offset = 0, std::uint64_t position = 0)
     {
-        wire::FrameMessage f{peer.session + session_offset, sequence, 128, sequence, 1};
+        wire::FrameMessage f{peer.session + session_offset, sequence, 128, sequence, 1, position};
         f.record_bytes = 8;
-        std::array<std::byte, 48> header;
+        std::array<std::byte, 56> header;
         std::array<std::byte, 128> payload{};
         wire::encode_into(header, f);
         peer.send(wire::Frame, header, payload);
@@ -104,13 +104,10 @@ struct OpaqueFake
         sub = std::move(pending).start(reply, in(), {});
     }
     // The frame its sequence makes, with the position in the packed ring that its header states.
-    void frame(std::uint64_t sequence, std::size_t bytes, std::uint64_t position,
-               bool packed = true)
+    void frame(std::uint64_t sequence, std::size_t bytes, std::uint64_t position)
     {
-        wire::FrameMessage f{peer.session, sequence, bytes, sequence, 1};
+        wire::FrameMessage f{peer.session, sequence, bytes, sequence, 1, position};
         f.record_bytes = 8;
-        f.packed = packed;
-        f.position = position;
         std::array<std::byte, 56> header;
         std::vector<std::byte> payload(bytes);
         for(std::size_t i = 0; i < bytes; ++i)
@@ -269,6 +266,14 @@ TEST_CASE("a publisher that sends more bytes than were credited, a frame placed 
         CHECK(fake.sub.outcome() == Outcome::Failed);
         CHECK(fake.sub.health().failure.find("invalid frame") != std::string::npos);
     }
+    SECTION("in an array stream, at a position: each frame there has a slot of its own")
+    {
+        FakePublisher fake;
+        fake.frame(0, 0, 128);
+        CHECK_FALSE(fake.sub.read(in()));
+        CHECK(fake.sub.outcome() == Outcome::Failed);
+        CHECK(fake.sub.health().failure.find("invalid frame") != std::string::npos);
+    }
     SECTION("across the ring's end, within the bytes Credit returned")
     {
         OpaqueFake fake;
@@ -283,7 +288,6 @@ TEST_CASE("a publisher that sends more bytes than were credited, a frame placed 
         std::uint64_t sequence;
         std::size_t bytes;
         std::uint64_t at;
-        bool packed = true;
     };
     for(const auto &[name, sent] :
         std::initializer_list<std::pair<const char *, std::vector<Sent>>>{
@@ -294,13 +298,12 @@ TEST_CASE("a publisher that sends more bytes than were credited, a frame placed 
              {{2, 100, 1000}, {0, 1000, 0}}},
             {"on a later frame that arrived first", {{1, 100, 1000}, {0, 1001, 0}}},
             {"over the maximum", {{0, max + 1, 0}}},
-            {"no bytes", {{0, 0, 0}}},
-            {"an array stream's header, with no position", {{0, 100, 0, false}}}})
+            {"no bytes", {{0, 0, 0}}}})
         SECTION(name)
         {
             OpaqueFake fake;
             for(const auto &f : sent)
-                fake.frame(f.sequence, f.bytes, f.at, f.packed);
+                fake.frame(f.sequence, f.bytes, f.at);
             CHECK(fake.failure().find("invalid frame") != std::string::npos);
         }
 }
@@ -321,8 +324,8 @@ TEST_CASE("an Open without a packed ring is refused, and a Credit for more bytes
     REQUIRE(test::publish_opaque(publisher, 200, 1));
     REQUIRE(peer.progress_until([&] { return peer.count(wire::Frame) == 2; }));
     wire::FrameMessage second; // the publisher states where it placed the frame
-    REQUIRE(wire::decode(peer.got.back().second, 8, true, second));
-    CHECK((second.packed && second.sequence == 1 && second.position == 100));
+    REQUIRE(wire::decode(peer.got.back().second, 8, second));
+    CHECK((second.sequence == 1 && second.position == 100));
     CHECK(peer.count(wire::End) == 0);
     credit = wire::encode(wire::CreditMessage{peer.session, 2, 301});
     peer.send(wire::Credit, credit);

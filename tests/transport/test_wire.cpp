@@ -85,7 +85,7 @@ void sweep(const Bytes &good, const Round &round)
 TEST_CASE("control documents match their golden JSON and round-trip")
 {
     auto open = wire::format(golden_open());
-    CHECK(open == R"({"interface":"tango-ucx-open/0.3","session":7340032917504811,)"
+    CHECK(open == R"({"interface":"tango-ucx-open/0.4","session":7340032917504811,)"
                   R"("instance_id":12648430,"depth":256,"batch":16,"min_interval_ns":0,)"
                   R"("delivery":"every","gpu":false,"label":"archiver","address":"0a3fff"})");
     wire::Request r;
@@ -94,13 +94,13 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     CHECK(wire::format(*r.open) == open);
 
     auto close = wire::format(wire::CloseMessage{42});
-    CHECK(close == R"({"interface":"tango-ucx-close/0.3","session":42})");
+    CHECK(close == R"({"interface":"tango-ucx-close/0.4","session":42})");
     REQUIRE(wire::parse(close, r) == wire::Ok);
     CHECK_FALSE(r.open);
     CHECK(r.close.session == 42);
     CHECK_FALSE(r.close.leave);
     auto leave = wire::format(wire::CloseMessage{42, true});
-    CHECK(leave == R"({"interface":"tango-ucx-close/0.3","session":42,"leave":true})");
+    CHECK(leave == R"({"interface":"tango-ucx-close/0.4","session":42,"leave":true})");
     REQUIRE(wire::parse(leave, r) == wire::Ok);
     CHECK(r.close.leave);
 
@@ -109,9 +109,9 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     accepted.address[0] = std::byte{0x7c};
     accepted.address[1] = std::byte{0x01};
     CHECK(wire::format(accepted) ==
-          R"({"interface":"tango-ucx-reply/0.3","status":"ok","address":"7c01"})");
+          R"({"interface":"tango-ucx-reply/0.4","status":"ok","address":"7c01"})");
     CHECK(wire::format(wire::Reply{wire::EveryRefused}) ==
-          R"({"interface":"tango-ucx-reply/0.3","status":"every-refused"})");
+          R"({"interface":"tango-ucx-reply/0.4","status":"every-refused"})");
     wire::Reply back;
     REQUIRE(wire::parse(wire::format(accepted), back));
     CHECK(back.status == wire::Ok);
@@ -129,11 +129,11 @@ TEST_CASE("before 1.0 readers accept only their own version, and unknown keys")
     auto open = wire::format(golden_open());
     CHECK(status_of(replace(open, R"("gpu":false)", R"("gpu":false,"later":{"x":[1,2]})")) ==
           wire::Ok);
-    for(auto other : {"open/0.2", "open/0.4", "open/1.0", "open/3.2"})
-        CHECK(status_of(replace(open, "open/0.3", other)) == wire::Version);
+    for(auto other : {"open/0.3", "open/0.5", "open/1.0", "open/3.2"})
+        CHECK(status_of(replace(open, "open/0.4", other)) == wire::Version);
     wire::Reply reply;
     CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.2","status":"ok"})", reply));
-    REQUIRE(wire::parse(R"({"interface":"tango-ucx-reply/0.3","status":"busy","hint":1})", reply));
+    REQUIRE(wire::parse(R"({"interface":"tango-ucx-reply/0.4","status":"busy","hint":1})", reply));
     CHECK(reply.status == wire::Busy);
 }
 
@@ -147,8 +147,8 @@ TEST_CASE("malformed control documents are refused")
                            std::string("[]"),
                            std::string("null"),
                            std::string(R"({"session":1})"),
-                           replace(open, "open/0.3", "open/0"),
-                           replace(open, "open/0.3", "open/x.0"),
+                           replace(open, "open/0.4", "open/0"),
+                           replace(open, "open/0.4", "open/x.0"),
                            replace(open, "tango-ucx-open", "tango-ucx-other"),
                            replace(open, "7340032917504811", "0"),
                            replace(open, "7340032917504811", "-1"),
@@ -168,10 +168,10 @@ TEST_CASE("malformed control documents are refused")
                            wire::format(wire::CloseMessage{0})})
         CHECK(status_of(bad) == wire::Malformed);
     wire::Reply reply;
-    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.3","status":"fine"})", reply));
+    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.4","status":"fine"})", reply));
     CHECK_FALSE(
-        wire::parse(R"({"interface":"tango-ucx-reply/0.3","status":"ok","address":"7"})", reply));
-    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-open/0.3","status":"ok"})", reply));
+        wire::parse(R"({"interface":"tango-ucx-reply/0.4","status":"ok","address":"7"})", reply));
+    CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-open/0.4","status":"ok"})", reply));
 }
 
 TEST_CASE("the UcxStream document matches its golden JSON, carries an application text unchanged, "
@@ -179,7 +179,7 @@ TEST_CASE("the UcxStream document matches its golden JSON, carries an applicatio
 {
     wire::StreamMessage m{12648430, {Element::U16, {2048, 1024}, 16, "[('t','<f8')]"}, true, 8, 3};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.3","instance_id":12648430,)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.4","instance_id":12648430,)"
                  R"("instance_number":3,"element":"u16",)"
                  R"("shape":[2048,1024],"field_bytes":16,"field_dtype":"[('t','<f8')]",)"
                  R"("allow_every":true,"max_sessions":8})");
@@ -203,8 +203,8 @@ TEST_CASE("the UcxStream document matches its golden JSON, carries an applicatio
     CHECK(back.instance_number == 0);
     CHECK(status(replace(doc, R"("instance_number":3)", R"("instance_number":"3")")) ==
           wire::Malformed);
-    CHECK(status(replace(doc, "0.3", "0.2")) == wire::Version);
-    CHECK_THROWS(transport::parse_ucx_stream(replace(doc, "0.3", "1.0")));
+    CHECK(status(replace(doc, "0.4", "0.3")) == wire::Version);
+    CHECK_THROWS(transport::parse_ucx_stream(replace(doc, "0.4", "1.0")));
     for(auto key :
         {"instance_id", "element", "field_bytes", "field_dtype", "allow_every", "max_sessions"})
         CHECK(status(without(doc, key)) == wire::Malformed);
@@ -251,7 +251,7 @@ TEST_CASE("an opaque stream's UcxStream has a maximum and no shape, and its Open
 {
     wire::StreamMessage m{12648430, {Element::Bytes, {}, 8, "<u8", 9ull << 20}, true, 8};
     auto doc = wire::format(m);
-    CHECK(doc == R"({"interface":"tango-ucx-stream/0.3","instance_id":12648430,)"
+    CHECK(doc == R"({"interface":"tango-ucx-stream/0.4","instance_id":12648430,)"
                  R"("instance_number":0,"element":"bytes",)"
                  R"("max_payload_bytes":9437184,"field_bytes":8,"field_dtype":"<u8",)"
                  R"("allow_every":true,"max_sessions":8})");
@@ -330,25 +330,19 @@ TEST_CASE("data-plane structs match their golden bytes")
     REQUIRE(wire::decode(stated, cancelled));
     CHECK(cancelled.outcome == std::uint8_t(Outcome::Cancelled));
     CHECK(wire::Unspecified == 0);
-    wire::FrameMessage f{1, 2, 3, 4, 5};
+    // One Frame layout for every stream: the position, 0 but in a packed ring, before the record.
+    wire::FrameMessage f{1, 2, 3, 4, 5, 6};
     f.record_bytes = 8;
     std::fill_n(f.record.begin(), 8, std::byte{0x21});
-    auto frame = u64s({1, 2, 3, 4, 5, 0x2121212121212121});
-    Bytes out(48);
-    REQUIRE(wire::encode_into(out, f) == 48);
+    auto frame = u64s({1, 2, 3, 4, 5, 6, 0x2121212121212121});
+    Bytes out(56);
+    REQUIRE(wire::encode_into(out, f) == 56);
     CHECK(out == frame);
-    CHECK(wire::encode_into({out.data(), 47}, f) == 0);
-    f.packed = true; // a packed ring's frame: its position, before the record
-    f.position = 6;
-    Bytes packed(56);
-    REQUIRE(wire::encode_into(packed, f) == 56);
-    CHECK(packed == u64s({1, 2, 3, 4, 5, 6, 0x2121212121212121}));
-    CHECK(wire::encode_into({packed.data(), 55}, f) == 0);
+    CHECK(wire::encode_into({out.data(), 55}, f) == 0);
     wire::FrameMessage back;
-    REQUIRE(wire::decode(packed, 8, true, back));
-    CHECK((back.packed && back.position == 6 && back.record[7] == std::byte{0x21}));
-    REQUIRE(wire::decode(frame, 8, false, back));
-    CHECK((!back.packed && back.position == 0));
+    REQUIRE(wire::decode(frame, 8, back));
+    CHECK((back.position == 6 && back.record[7] == std::byte{0x21}));
+    CHECK_FALSE(wire::decode({frame.data(), 55}, 8, back));
 }
 
 TEST_CASE("data-plane structs refuse a shorter message, ignore what follows a longer one, and "
@@ -360,23 +354,12 @@ TEST_CASE("data-plane structs refuse a shorter message, ignore what follows a lo
               wire::SessionMessage m;
               return wire::decode(b, m) ? std::optional(bytes(wire::encode(m))) : std::nullopt;
           });
-    sweep(u64s({7, 9}),
+    sweep(u64s({7, 9, 11}),
           [](std::span<const std::byte> b) -> std::optional<Bytes>
           {
               wire::CreditMessage m;
-              if(!wire::decode(b, m))
-                  return std::nullopt;
-              auto out = bytes(wire::encode(m));
-              out.resize(b.size());
-              return out;
+              return wire::decode(b, m) ? std::optional(bytes(wire::encode(m))) : std::nullopt;
           });
-    wire::CreditMessage ring; // a packed ring's Credit has 8 bytes more
-    auto credit = u64s({7, 9, 11, 13});
-    for(std::size_t n = 16; n <= credit.size(); ++n)
-    {
-        REQUIRE(wire::decode({credit.data(), n}, ring));
-        CHECK((ring.credit == 9 && ring.bytes == (n >= 24 ? 11u : 0u)));
-    }
     sweep(bytes(wire::encode(wire::EndMessage{7, 9, 11, wire::Protocol, 5})),
           [](std::span<const std::byte> b) -> std::optional<Bytes>
           {
@@ -387,21 +370,12 @@ TEST_CASE("data-plane structs refuse a shorter message, ignore what follows a lo
               std::copy_n(b.begin() + 26, 6, out.begin() + 26); // reserved: ignored when read
               return out;
           });
-    sweep(u64s({1, 2, 3, 4, 5, 0x2121212121212121}),
-          [](std::span<const std::byte> b) -> std::optional<Bytes>
-          {
-              wire::FrameMessage m;
-              Bytes out(48);
-              if(!wire::decode(b, 8, false, m) || wire::encode_into(out, m) != 48)
-                  return std::nullopt;
-              return out;
-          });
     sweep(u64s({1, 2, 3, 4, 5, 6, 0x2121212121212121}),
           [](std::span<const std::byte> b) -> std::optional<Bytes>
           {
               wire::FrameMessage m;
               Bytes out(56);
-              if(!wire::decode(b, 8, true, m) || !m.packed || wire::encode_into(out, m) != 56)
+              if(!wire::decode(b, 8, m) || wire::encode_into(out, m) != 56)
                   return std::nullopt;
               return out;
           });

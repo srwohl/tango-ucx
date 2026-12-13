@@ -408,7 +408,7 @@ void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int
     frame_message.session = row.session;
     frame_message.sequence = row.ring.sent;
     frame_message.payload_bytes = publication.payload_bytes;
-    frame_message.packed = row.ring.packed(); // the publisher places the frame, and says where
+    // A packed ring's frame is placed by the publisher, which says where; any other states 0.
     frame_message.position = row.ring.next_position(publication.payload_bytes);
     frame_message.index = frame_record.index();
     frame_message.timestamp_ns = frame_record.timestamp();
