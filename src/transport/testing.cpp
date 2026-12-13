@@ -44,9 +44,10 @@ Pending prepare(std::string_view stream, SubscriptionOptions options)
 namespace
 {
 Subscription open(Publisher &publisher, std::string_view stream, SubscriptionOptions options,
-                  Close close, Deadline d)
+                  Close close, Deadline d, std::shared_ptr<const transport::PartsView> held = {})
 {
-    auto pending = pending_of(stream, std::move(options));
+    auto pending = transport::prepare(transport::parse_ucx_stream(stream), std::move(options),
+                                      std::move(held));
     auto reply = transport::handle(publisher, pending.open_message());
     transport::Closer closer;
     if(close == Close::Fenced)
@@ -65,9 +66,11 @@ Subscription subscribe(Publisher &publisher, SubscriptionOptions options, Close 
                       std::chrono::steady_clock::now() + std::chrono::seconds(5));
     if(!options.follow)
         return first;
-    transport::Reopen reopen{[&publisher] { return transport::ucx_stream(publisher); },
-                             [&publisher, options, close](std::string_view stream, Deadline d)
-                             { return open(publisher, stream, options, close, d); }};
+    transport::Reopen reopen{
+        [&publisher] { return transport::ucx_stream(publisher); },
+        [&publisher, options, close](std::string_view stream, Deadline d,
+                                     std::shared_ptr<const transport::PartsView> held)
+        { return open(publisher, stream, options, close, d, std::move(held)); }};
     return transport::follow(std::move(first), std::move(reopen));
 }
 std::string command(Publisher &publisher, std::string_view json)
@@ -77,6 +80,10 @@ std::string command(Publisher &publisher, std::string_view json)
 std::string ucx_stream(const Publisher &publisher)
 {
     return transport::ucx_stream(publisher);
+}
+std::string ucx_sessions(const Publisher &publisher)
+{
+    return transport::ucx_sessions(publisher);
 }
 GpuRuntime *register_gpu_runtime(GpuRuntime &runtime)
 {

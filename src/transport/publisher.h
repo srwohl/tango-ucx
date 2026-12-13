@@ -160,6 +160,8 @@ struct PartStore
     // The parts of the next description: a part declared the same way keeps its revisions, and
     // any other is new and unwritten. On the loop, as an instance is made.
     void declare(const std::vector<PartDescription> &);
+    // The lowest revision a frame still to be routed names, or the newest with none.
+    std::uint64_t floor() const;
     // A frame is published: the revision it names, which stays pending until routed (routed).
     std::uint64_t publish();
     void routed(std::uint64_t named);
@@ -330,6 +332,7 @@ struct PubRow
     std::array<std::array<std::uint64_t, 2>, wire::k_max_parts> held{};
     PartRevision part_sending;
     std::uint32_t part_sending_index = 0;
+    std::uint64_t parts_sent = 0;
 
     bool in_use() const // a session holds the row: it is not Free
     {
@@ -348,7 +351,7 @@ struct RowObservation
     std::uint64_t sent = 0, skipped = 0;
     std::int64_t transfer_max_ns = 0, transfer_mean_ns = 0;
     Text<64> label, transport;
-    std::uint64_t passes = 0;
+    std::uint64_t passes = 0, parts = 0;
 };
 struct Observation
 {
@@ -768,6 +771,9 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     // Before End: whether the session holds the newest revision of every part.
     bool parts_before_end(std::uint32_t);
     void send_part(std::uint32_t, std::uint32_t part, const PartRevision &);
+    // Sends ready sessions, ahead of the frames, the parts the next frame to be routed names at
+    // least, so that a session that joins has them before its first frame.
+    void parts_ahead();
     void send_control(std::uint32_t, OpKind, std::uint8_t, std::span<const std::byte>);
     void on_send(OpMeta *, ucs_status_t);
     void on_control(OpMeta *, ucs_status_t);

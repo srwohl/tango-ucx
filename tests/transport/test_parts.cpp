@@ -4,6 +4,7 @@
 // before the frames that name them.
 #include "fixtures/pair.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <tango-ucx/testing.h>
 
 #include <nlohmann/json.hpp>
@@ -273,4 +274,66 @@ TEST_CASE("under random writes, every, latest and pull sessions, late joiners am
         }
     CHECK(every == 400);
     CHECK(pulled > 0);
+}
+
+namespace
+{
+// The parts sent to each session of the active series, as UcxSessions counts them.
+std::vector<std::uint64_t> parts_sent(const Publisher &publisher)
+{
+    std::vector<std::uint64_t> sent;
+    auto sessions = nlohmann::json::parse(testing::ucx_sessions(publisher));
+    for(const auto &row : sessions.at("sessions"))
+        if(row.at("state").get<std::string>() == "ready")
+            sent.push_back(row.at("parts").get<std::uint64_t>());
+    return sent;
+}
+} // namespace
+
+TEST_CASE("a following subscription carries its parts across next, and is sent only what the "
+          "device wrote since")
+{
+    auto delivery = GENERATE(Delivery::Every, Delivery::Latest);
+    CAPTURE(int(delivery));
+    Publisher publisher(with_parts({mask(), results()}), test::small_limits());
+    publisher.write_part("mask", bytes_of(16, 1));
+    publisher.write_part("results", bytes_of(1, 1));
+    auto options = test::small_options(delivery);
+    options.follow = true;
+    // Each part is sent once a session opens, ahead of the frames.
+    auto subscription = testing::subscribe(publisher, options);
+    CHECK(test::eventually([&] { return parts_sent(publisher) == std::vector<std::uint64_t>{2}; }));
+    publisher.ucx_start();
+    publish_value(publisher, 1);
+    publisher.finish();
+    CHECK(read_all(subscription).size() == 1);
+
+    // The next series keeps the mask and writes new results: only those are sent.
+    publisher.begin(with_parts({mask(), results()}), test::deadline());
+    publisher.write_part("results", bytes_of(2, 2));
+    if(delivery == Delivery::Every)
+        REQUIRE(publisher.ucx_start(1, test::deadline()));
+    REQUIRE(subscription.next(test::deadline()));
+    CHECK(test::eventually([&] { return parts_sent(publisher) == std::vector<std::uint64_t>{1}; }));
+    publisher.ucx_start();
+    publish_value(publisher, 1);
+    auto batch = subscription.read(test::deadline());
+    REQUIRE(batch);
+    CHECK(batch->part("mask", 0)[0] == std::byte{1});
+    CHECK(batch->part_revision("mask", 0) == 1);
+    CHECK(batch->part("results", 0).size() == 2);
+    CHECK(parts_sent(publisher) == std::vector<std::uint64_t>{1});
+    batch.reset();
+
+    // A subscription that does not follow holds nothing, and is sent every part.
+    auto fresh = testing::subscribe(publisher, test::small_options(Delivery::Latest));
+    auto both = [&]
+    {
+        auto sent = parts_sent(publisher);
+        std::ranges::sort(sent);
+        return sent == std::vector<std::uint64_t>{1, 2};
+    };
+    CHECK(test::eventually(both));
+    publish_value(publisher, 1);
+    CHECK(fresh.read(test::deadline()));
 }

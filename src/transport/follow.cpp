@@ -73,11 +73,12 @@ void Follow::watch(Sub &s)
         std::lock_guard l(m);
         ended = false;
     }
+    watched = &s;
     s.follower.store(this);
     if(s.outcome.load())
         session_ended(*this);
 }
-std::optional<Subscription> Follow::join(Deadline d)
+std::optional<Subscription> Follow::join(Deadline d, std::shared_ptr<const PartsView> held)
 {
     for(auto wait = k_first_read;; wait = std::min(wait * 2, k_idle_read))
     {
@@ -89,7 +90,7 @@ std::optional<Subscription> Follow::join(Deadline d)
                 try
                 {
                     auto joined = reopen.open(
-                        document, std::min(d, std::chrono::steady_clock::now() + k_join));
+                        document, std::min(d, std::chrono::steady_clock::now() + k_join), held);
                     seen_id = offer.instance_id;
                     return joined;
                 }
@@ -126,7 +127,8 @@ void Follow::work()
             if(stopping)
                 return;
         }
-        auto joined = join(Deadline::max());
+        // The watched session has ended: its End came after the newest of every part.
+        auto joined = join(Deadline::max(), watched->parts());
         if(!joined)
             return; // stopping
         watch(*joined->s_);

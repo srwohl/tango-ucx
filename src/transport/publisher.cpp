@@ -338,7 +338,8 @@ std::string ucx_sessions(const Publisher &publisher)
                                 {"skipped", row.skipped},
                                 {"transfer_max_us", std::uint64_t(row.transfer_max_ns) / 1000},
                                 {"transport", row.transport.view()},
-                                {"passes", row.passes}});
+                                {"passes", row.passes},
+                                {"parts", row.parts}});
     return dump({{"instance_id", pub->instance_id},
                  {"missing", observation.missing},
                  {"sessions", std::move(sessions)}});

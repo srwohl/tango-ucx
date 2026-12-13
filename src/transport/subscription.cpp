@@ -1151,7 +1151,7 @@ bool Subscription::next(Deadline d)
     }
     if(!joined)
     {
-        joined = f.join(d);
+        joined = f.join(d, s_->parts());
         if(!joined)
             return false;
         f.watch(*joined->s_);

@@ -63,7 +63,8 @@ std::string command(Tango::DeviceProxy &proxy, const std::string &name, std::str
 }
 // Joins the instance `stream` names, or, without one, the instance UcxStream names now.
 Subscription open_session(Tango::DeviceProxy &proxy, std::optional<std::string_view> stream,
-                          Deadline deadline, SubscriptionOptions options)
+                          Deadline deadline, SubscriptionOptions options,
+                          std::shared_ptr<const transport::PartsView> held = {})
 {
     auto names = discover(proxy);
     std::string read;
@@ -72,7 +73,8 @@ Subscription open_session(Tango::DeviceProxy &proxy, std::optional<std::string_v
         proxy.read_attribute("UcxStream") >> read;
         stream = read;
     }
-    auto pending = transport::prepare(transport::parse_ucx_stream(*stream), std::move(options));
+    auto pending = transport::prepare(transport::parse_ucx_stream(*stream), std::move(options),
+                                      std::move(held));
     auto reply = command(proxy, names.open, pending.open_message());
     // Close uses its own copy of the proxy: it may run after the caller's proxy is gone, and it
     // sets the timeout from the close deadline without touching the caller's.
@@ -111,8 +113,9 @@ Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options, D
                                  link->read_attribute("UcxStream") >> stream;
                                  return stream;
                              },
-                             [link, options](std::string_view stream, Deadline d)
-                             { return open_session(*link, stream, d, options); }};
+                             [link, options](std::string_view stream, Deadline d,
+                                             std::shared_ptr<const transport::PartsView> held)
+                             { return open_session(*link, stream, d, options, std::move(held)); }};
     // A device server that is starting is read every 100 ms at most. A series that refused the
     // Open is passed over until UcxStream names another.
     std::uint64_t passed = 0;
@@ -133,7 +136,7 @@ Subscription subscribe(Tango::DeviceProxy &proxy, SubscriptionOptions options, D
             if(offer.instance_id != passed)
                 try
                 {
-                    return transport::follow(reopen.open(stream, deadline), reopen);
+                    return transport::follow(reopen.open(stream, deadline, {}), reopen);
                 }
                 catch(const transport::Refused &refused)
                 {

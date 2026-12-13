@@ -463,6 +463,17 @@ std::optional<std::uint32_t> Pub::parts_before(const SourceSlot &slot, Recipient
     }
     return waits_for;
 }
+// In the order frames need them: a revision older than the next frame names is never sent ahead,
+// so it does not push out of a session's two the one that frame needs.
+void Pub::parts_ahead()
+{
+    if(description.parts.empty())
+        return;
+    const auto &named = parts_named(engine->parts.floor());
+    for(auto row_index : ready_rows)
+        if(rows[row_index].state == SessionState::Ready && !rows[row_index].part_sending.number)
+            holds_parts(row_index, named);
+}
 bool Pub::parts_before_end(std::uint32_t row_index)
 {
     return description.parts.empty() || holds_parts(row_index, parts_named(UINT64_MAX));
@@ -476,6 +487,7 @@ void Pub::send_part(std::uint32_t row_index, std::uint32_t part, const PartRevis
     assert(!operation.in_flight && !row.part_sending.number);
     row.part_sending = revision;
     row.part_sending_index = part;
+    ++row.parts_sent;
     const auto &bytes = *revision.bytes;
     auto encoded =
         wire::encode(wire::PartMessage{row.session, part, revision.number, bytes.size()});
@@ -776,6 +788,7 @@ void Pub::open(ControlEntry &entry)
     count_holding(); // before the reply, so a subscriber that has its reply is counted
     auto encoded = wire::encode(wire::SessionMessage{row.session});
     send_control(row_index, OpKind::Ready, wire::Ready, encoded);
+    parts_ahead();
     wire::Reply reply{wire::Ok};
     auto address = worker->address();
     reply.address_bytes = std::uint16_t(address.size());
@@ -1064,6 +1077,7 @@ std::optional<std::uint32_t> Pub::pressure_row() const
 // Eviction counts only while the device waits, for the rows that hold that pressure (blocks).
 void Pub::timer_pass(std::int64_t now)
 {
+    parts_ahead();
     auto pressure = pressure_row();
     auto timeout = std::chrono::nanoseconds(limits.pressure_timeout).count();
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
@@ -1130,7 +1144,8 @@ void Pub::publish_health()
                 row.ring.sent ? row.transfer_sum_ns / std::int64_t(row.ring.sent) : 0,
                 row.label,
                 row.transport,
-                row.passes};
+                row.passes,
+                row.parts_sent};
     health_copy.write(observation);
 }
 void Pub::quarantine_owner()

@@ -70,11 +70,13 @@ struct Refused : std::runtime_error
 };
 
 // How a following subscription reaches the next series: UcxStream now, and the Open of the series
-// a UcxStream document names, waiting for its Ready until the deadline.
+// a UcxStream document names, waiting for its Ready until the deadline, with the parts it holds.
 struct Reopen
 {
     std::function<std::string()> stream;
-    std::function<Subscription(std::string_view stream, Deadline)> open;
+    std::function<Subscription(std::string_view stream, Deadline,
+                               std::shared_ptr<const PartsView> held)>
+        open;
 };
 // The subscription follows the device from its series on.
 Subscription follow(Subscription, Reopen);

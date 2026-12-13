@@ -29,6 +29,7 @@ struct Follow
     EventFd ready;                        // readable while a session joined ahead waits
     int poll_fd = -1, polled_queue = -1;  // the subscription's fd, made on the first fd()
     std::jthread thread;                  // every only: joins ahead
+    Sub *watched = nullptr;               // the session watch was last given
     // `ended` waits for the watched session: every the current until it joins ahead, then that one.
 
     Follow(Reopen, Sub &first);
@@ -40,8 +41,9 @@ struct Follow
     // Reads UcxStream until a newer series is there and opens it: the session, or nothing at
     // the deadline or once stopped. A series whose Open fails, or is refused for good, is missed;
     // one refused for now, at a full table or a busy publisher, is tried again.
-    std::optional<Subscription> join(Deadline);
-    // The session whose End or failure starts the next read.
+    // It holds the parts of `held`, which the next series does not send again.
+    std::optional<Subscription> join(Deadline, std::shared_ptr<const PartsView> held);
+    // The session whose End or failure starts the next read, and whose parts the next holds.
     void watch(Sub &);
     // The subscription's fd: an epoll of the current session's queue and `ready`.
     int fd(Sub &current);

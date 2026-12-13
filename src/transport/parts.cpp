@@ -49,6 +49,11 @@ void PartStore::declare(const std::vector<PartDescription> &declared)
     }
     parts = std::move(next);
 }
+std::uint64_t PartStore::floor() const
+{
+    std::lock_guard lock(m);
+    return pending.empty() ? revision : pending.front().first;
+}
 std::uint64_t PartStore::publish()
 {
     std::lock_guard lock(m);

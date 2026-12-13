@@ -25,6 +25,7 @@ enum class Close
 Subscription subscribe(Publisher &, SubscriptionOptions = {}, Close = Close::Fenced);
 std::string command(Publisher &, std::string_view json); // a UCX command, as literal JSON
 std::string ucx_stream(const Publisher &);
+std::string ucx_sessions(const Publisher &); // the diagnostic, whose keys may change
 
 // A subscription opened from another process: the child prepares, the parent answers.
 class Pending
