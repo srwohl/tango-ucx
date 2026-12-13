@@ -136,6 +136,7 @@ namespace transport
 struct Engine;
 struct Pub;
 struct Rings;
+struct PartsView;
 struct Sub;
 struct Follow;
 struct Reopen;
@@ -264,6 +265,11 @@ class Batch
     std::size_t payload_bytes(std::size_t frame) const;
     const void *payload() const; // the packed array; an opaque batch has none
     const void *records() const;
+    // A retained part as a frame names it: of the part, the newest revision written before the
+    // frame was published, in host memory. Valid while the batch, or a copy of it, is held.
+    // Throws for a name the description does not declare.
+    std::span<const std::byte> part(std::string_view name, std::size_t frame) const;
+    std::uint64_t part_revision(std::string_view name, std::size_t frame) const;
     bool gpu() const;
     Batch copy() const;
     GpuView gpu_view(GpuStream) &&; // one per batch; the view takes the batch
@@ -282,6 +288,8 @@ class Batch
     const std::byte *payload_ = nullptr;
     const std::byte *records_ = nullptr;
     const std::uint64_t *placements_ = nullptr; // an opaque batch: each frame's position, length
+    std::shared_ptr<const transport::PartsView> parts_;
+    const std::uint64_t *revisions_ = nullptr; // each frame's, with parts declared
 };
 // Destroy it after the last kernel that reads the batch is queued on its stream.
 class GpuView

@@ -157,6 +157,9 @@ void Engine::begin(Description description, Deadline deadline)
 {
     if(description.max_payload_bytes) // a maximum payload size makes this an opaque stream
         description.element = Element::Bytes;
+    for(auto &part : description.parts)
+        if(part.max_bytes) // and a part of bytes
+            part.element = Element::Bytes;
     if(!wire::valid_text(description.application_text))
         throw std::invalid_argument("the application text is not UTF-8 or is over 2,048 bytes");
     auto request = std::make_shared<BeginRequest>();

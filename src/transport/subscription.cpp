@@ -62,6 +62,11 @@ void recv_cb(void *, ucs_status_t st, size_t, void *arg)
     auto *o = static_cast<SubOpMeta *>(arg);
     static_cast<Sub *>(o->owner)->on_recv(o, st);
 }
+void part_recv_cb(void *, ucs_status_t st, size_t, void *arg)
+{
+    auto *o = static_cast<SubOpMeta *>(arg);
+    static_cast<Sub *>(o->owner)->on_part_recv(o, st);
+}
 void ep_error(void *arg, ucp_ep_h, ucs_status_t)
 {
     auto *s = static_cast<Sub *>(arg);
@@ -109,6 +114,8 @@ ucs_status_t on_frame(void *arg, const void *h, size_t hn, void *data, size_t n,
         s->rings->placements[2 * k + 1] = n;
         at %= s->plan.payload_bytes;
     }
+    if(!s->rings->revisions.empty())
+        s->rings->revisions[k] = f.revision;
     auto *r = s->rings->record(k);
     wire::put64(r, f.index);
     wire::put64(r + 8, f.timestamp_ns);
@@ -145,6 +152,56 @@ ucs_status_t on_frame(void *arg, const void *h, size_t hn, void *data, size_t n,
     if(!UCS_PTR_IS_PTR(q))
     {
         s->on_recv(o, UCS_PTR_STATUS(q));
+        return UCS_OK;
+    }
+    return UCS_INPROGRESS;
+}
+// A revision of a retained part, into memory of its own: the views of earlier batches keep theirs.
+ucs_status_t on_part(void *arg, const void *h, size_t hn, void *data, size_t n,
+                     const ucp_am_recv_param_t *param)
+{
+    auto *s = static_cast<Sub *>(arg);
+    if(s->stop.load(std::memory_order_acquire))
+        return UCS_OK;
+    auto rndv = (param->recv_attr & UCP_AM_RECV_ATTR_FLAG_RNDV) != 0;
+    wire::PartMessage m;
+    const auto &declared = s->offer.description.parts;
+    bool valid =
+        wire::decode({static_cast<const std::byte *>(h), hn}, m) && m.session == s->session &&
+        m.part < declared.size() && m.revision && m.bytes == n &&
+        (declared[m.part].max_bytes ? n <= s->part_bytes[m.part] : n == s->part_bytes[m.part]) &&
+        s->parts_receiving < s->part_receives.size() && (rndv || !n || data);
+    if(!valid)
+    {
+        s->fail("the publisher sent an invalid part");
+        return rndv ? UCS_ERR_REJECTED : UCS_OK;
+    }
+    auto bytes = std::make_shared<std::vector<std::byte>>(n);
+    PartRevision revision{m.revision, bytes};
+    if(!rndv)
+    {
+        if(n)
+            std::memcpy(bytes->data(), data, n);
+        s->part_landed(std::uint32_t(m.part), std::move(revision));
+        return UCS_OK;
+    }
+    unsigned k = s->part_op(0)->in_flight ? 1 : 0;
+    auto *o = s->part_op(k);
+    o->in_flight = true;
+    s->part_receives[k] = {std::uint32_t(m.part), std::move(revision)};
+    ++s->receiving;
+    ++s->parts_receiving;
+    ucp_request_param_t p{};
+    p.op_attr_mask = UCP_OP_ATTR_FIELD_REQUEST | UCP_OP_ATTR_FIELD_CALLBACK |
+                     UCP_OP_ATTR_FIELD_USER_DATA | UCP_OP_ATTR_FIELD_MEMORY_TYPE;
+    p.request = o;
+    p.cb.recv_am = part_recv_cb;
+    p.user_data = o;
+    p.memory_type = UCS_MEMORY_TYPE_HOST;
+    auto *q = ucp_am_recv_data_nbx(s->worker->get(), data, bytes->data(), n, &p);
+    if(!UCS_PTR_IS_PTR(q))
+    {
+        s->on_part_recv(o, UCS_PTR_STATUS(q));
         return UCS_OK;
     }
     return UCS_INPROGRESS;
@@ -205,6 +262,30 @@ void Sub::setup()
     rings->batches = std::vector<BatchRow>(plan.ring_depth);
     if(plan.sizes.opaque)
         rings->placements.assign(2ull * plan.ring_depth, 0);
+    {
+        // A subscription that follows keeps the parts it holds from the same publisher, when the
+        // next description declares them the same way.
+        auto view = std::make_shared<PartsView>();
+        const auto &declared = offer.description.parts;
+        view->publisher_id = offer.publisher_id;
+        view->declared = declared;
+        view->revisions.resize(declared.size());
+        for(std::size_t i = 0; i < declared.size(); ++i)
+        {
+            part_bytes.push_back(transport::part_bytes(declared[i]));
+            int was = carried && carried->publisher_id == offer.publisher_id
+                          ? carried->find(declared[i].name)
+                          : -1;
+            const auto &before = was >= 0 ? carried->declared[std::size_t(was)] : declared[i];
+            if(was >= 0 && before.element == declared[i].element &&
+               before.shape == declared[i].shape && before.max_bytes == declared[i].max_bytes)
+                view->revisions[i] = carried->revisions[std::size_t(was)];
+        }
+        carried.reset();
+        parts_view = std::move(view);
+        if(!declared.empty())
+            rings->revisions.assign(plan.ring_depth, 0);
+    }
     if(plan.event_gpu >= 0)
     {
         std::vector<GpuEvent> events(plan.ring_depth);
@@ -226,6 +307,7 @@ void Sub::setup()
                             plan.gpu ? UCS_MEMORY_TYPE_CUDA : UCS_MEMORY_TYPE_HOST);
     recv_ops.resize(std::uint64_t(plan.ring_depth) * plan.op_stride);
     ctrl_ops.resize(std::uint64_t(3) * plan.op_stride);
+    part_ops.resize(std::uint64_t(part_receives.size()) * plan.op_stride);
     queue.reserve(plan.ring_depth);
     for(std::uint32_t k = 0; k < plan.ring_depth; ++k)
     {
@@ -243,6 +325,14 @@ void Sub::setup()
         o->slot = k;
         o->kind = k;
     }
+    for(unsigned k = 0; k < part_receives.size(); ++k)
+    {
+        auto *o = part_op(k);
+        std::construct_at(o);
+        o->owner = this;
+        o->slot = k;
+        o->kind = 5;
+    }
     do
         session = random64();
     while(!session);
@@ -252,6 +342,7 @@ void Sub::setup()
     worker->set_am(wire::Frame, on_frame, this);
     worker->set_am(wire::Ready, on_ready, this);
     worker->set_am(wire::End, on_end, this);
+    worker->set_am(wire::Part, on_part, this);
     publish_health(now_ns());
 }
 void Sub::run()
@@ -382,6 +473,38 @@ SubOpMeta *Sub::ctrl_op(unsigned k)
 {
     return reinterpret_cast<SubOpMeta *>(ctrl_ops.data() + std::uint64_t(k) * plan.op_stride + req);
 }
+SubOpMeta *Sub::part_op(unsigned k)
+{
+    return reinterpret_cast<SubOpMeta *>(part_ops.data() + std::uint64_t(k) * plan.op_stride + req);
+}
+void Sub::on_part_recv(SubOpMeta *o, ucs_status_t st)
+{
+    if(!o->in_flight)
+        return;
+    o->in_flight = false;
+    if(receiving)
+        --receiving;
+    if(parts_receiving)
+        --parts_receiving;
+    auto [part, revision] = std::exchange(part_receives[o->slot], {});
+    if(st == UCS_OK)
+        part_landed(part, std::move(revision));
+    else if(!stop.load())
+        fail("a part transfer failed");
+}
+void Sub::part_landed(std::uint32_t part, PartRevision revision)
+{
+    auto view = std::make_shared<PartsView>(*parts_view);
+    if(!PartsView::keep(view->revisions[part], std::move(revision)))
+        return;
+    std::lock_guard l(parts_mutex);
+    parts_view = std::move(view);
+}
+std::shared_ptr<const PartsView> Sub::parts() const
+{
+    std::lock_guard l(parts_mutex);
+    return parts_view;
+}
 void Sub::send_credit(std::uint64_t credit)
 {
     auto *o = ctrl_op(0);
@@ -485,6 +608,10 @@ bool Sub::fits(std::uint64_t q, std::uint64_t at, std::uint64_t n) const
 bool Sub::assemble(std::int64_t now)
 {
     bool work = false;
+    // A frame goes once its parts are here: the publisher sent them before it, and a part whose
+    // bytes are still arriving may be one it names.
+    if(parts_receiving)
+        return work;
     auto bound = has_end ? end.sequences : UINT64_MAX;
     for(;;)
     {
@@ -530,6 +657,7 @@ void Sub::deliver(std::uint32_t k, std::uint32_t n)
     auto &b = rings->batches[k];
     b.first_sequence = assembled;
     b.frames = n;
+    b.parts = parts_view;
     UCX_TRACE(Batch, session, assembled, n, k);
     for(std::uint32_t i = 0; i < n; ++i)
     {
@@ -712,6 +840,9 @@ void Sub::cancel_receives()
         if(o->in_flight)
             ucp_request_cancel(worker->get(), o);
     }
+    for(unsigned k = 0; k < part_receives.size(); ++k)
+        if(auto *o = part_op(k); o->in_flight)
+            ucp_request_cancel(worker->get(), o);
 }
 void Sub::finish_close()
 {
@@ -881,6 +1012,18 @@ std::string PendingSubscription::open_message() const
     std::memcpy(m.label.data(), s.options.label.data(), m.label_bytes);
     m.address_bytes = s.own_address_bytes;
     std::memcpy(m.address.data(), s.own_address.data(), m.address_bytes);
+    // The parts it holds already, carried from the publisher's earlier series.
+    const auto &view = *s.parts_view;
+    m.publisher_id = view.publisher_id;
+    for(std::size_t part = 0; part < view.declared.size(); ++part)
+        for(const auto &kept : view.revisions[part])
+            if(kept.number)
+            {
+                auto &held = m.held[m.held_count++];
+                held.revision = kept.number;
+                held.name_bytes = std::uint8_t(view.declared[part].name.size());
+                std::memcpy(held.name.data(), view.declared[part].name.data(), held.name_bytes);
+            }
     return wire::format(m);
 }
 Subscription PendingSubscription::start(std::string_view reply, Deadline d, Closer closer) &&
@@ -915,9 +1058,11 @@ Subscription PendingSubscription::start(std::string_view reply, Deadline d, Clos
     }
     return sub;
 }
-PendingSubscription prepare(const Offer &o, SubscriptionOptions options)
+PendingSubscription prepare(const Offer &o, SubscriptionOptions options,
+                            std::shared_ptr<const PartsView> carried)
 {
     auto s = std::make_unique<Sub>(o, std::move(options));
+    s->carried = std::move(carried);
     auto ready = s->setup_done.get_future();
     s->start_loop();
     ready.get();

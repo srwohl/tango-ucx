@@ -10,7 +10,7 @@
 #
 # key <document> <name> <type>             a JSON key; documents: open close reply stream
 #
-# The contract is these four documents and the four data-plane messages. UcxSessions and
+# The contract is these four documents and the five data-plane messages. UcxSessions and
 # UcxTopology are diagnostics outside it, written in publisher.cpp: their keys may change in any
 # release.
 # enum <name> <value>                      sent by name, never by number
@@ -22,6 +22,8 @@ key open interface string
 key open require list:string                 # features the publisher must know, or refuse
 key open session u64
 key open instance_id u64
+key open publisher_id u64                  # whose parts `held` are; 0 holds none
+key open held list:object                  # parts held: name and revision, two a part at most
 key open depth u32
 key open batch u32
 key open min_interval_ns u64
@@ -52,6 +54,15 @@ key stream field_dtype string
 key stream allow_every bool
 key stream max_sessions u32
 key stream application_text string
+key stream publisher_id u64                # made with the Publisher, the same across its series
+key stream parts list:object               # retained parts: name, element and shape or max_bytes, revision
+
+# The objects in open's held and stream's parts.
+key part name string                       # 1 to 64 letters, digits, '_', '-', '.' or '/'
+key part element enum:element              # an array part
+key part shape list:u64                    # an array part
+key part max_bytes u64                     # a part of bytes
+key part revision u64                      # held: the one held; stream: the newest, 0 before the first
 
 enum delivery every
 enum delivery latest
@@ -84,17 +95,23 @@ enum status unsupported
 
 # Ready (SessionMessage), 8 bytes.
 field SessionMessage 0 session u64
-# Frame, 48 bytes then the record, for every stream.
+# Frame, 56 bytes then the record, for every stream.
 field FrameMessage 0 session u64
 field FrameMessage 8 sequence u64
 field FrameMessage 16 payload_bytes u64
 field FrameMessage 24 index u64
 field FrameMessage 32 timestamp_ns u64
 field FrameMessage 40 position u64         # a packed ring's placement; 0 in any other
+field FrameMessage 48 revision u64         # the parts' newest revision when it was published
 # Credit, 24 bytes, for every stream.
 field CreditMessage 0 session u64
 field CreditMessage 8 credit u64
 field CreditMessage 16 bytes u64           # a packed ring's; 0 in any other
+# Part, 32 bytes then the part's bytes. It takes no credit and no slot.
+field PartMessage 0 session u64
+field PartMessage 8 part u64               # its index in the stream's parts
+field PartMessage 16 revision u64
+field PartMessage 24 bytes u64
 # End, 40 bytes.
 field EndMessage 0 session u64
 field EndMessage 8 sequences u64

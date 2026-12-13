@@ -17,8 +17,8 @@ namespace TangoUcx::wire
 // this version, so builds that differ refuse each other instead of misreading. From 1.0, a minor
 // only adds keys and any minor of the same major is accepted.
 inline constexpr std::uint8_t k_major = 0;
-inline constexpr std::uint8_t k_minor = 4;
-inline constexpr std::size_t k_max_document = 16 * 1024;
+inline constexpr std::uint8_t k_minor = 5;
+inline constexpr std::size_t k_max_document = 32 * 1024;
 // An application text of this many bytes fits a document even when every byte is escaped.
 inline constexpr std::size_t k_max_text = 2048;
 inline constexpr std::size_t k_max_address = 4096;
@@ -36,7 +36,8 @@ enum Type : std::uint8_t
     Ready,
     Frame,
     Credit,
-    End
+    End,
+    Part
 };
 enum Status : std::uint16_t
 {
@@ -77,9 +78,20 @@ inline constexpr bool holds_device(Delivery delivery)
 // refuses an Open that names one it does not know with Unsupported, instead of ignoring it. This
 // build knows none, and its subscriber requires none.
 inline constexpr std::size_t k_max_required = 16;
+// A revision of a part the subscriber holds, by the part's name.
+struct HeldPart
+{
+    std::array<char, k_max_part_name> name{};
+    std::uint8_t name_bytes = 0;
+    std::uint64_t revision = 0;
+};
+// `held`: the revisions of parts the subscriber holds from the publisher `publisher_id`, two of a
+// part at most, which it is not sent again. 0 holds none.
 struct OpenMessage
 {
-    std::uint64_t session = 0, instance_id = 0;
+    std::uint64_t session = 0, instance_id = 0, publisher_id = 0;
+    std::array<HeldPart, 2 * k_max_parts> held{};
+    std::uint8_t held_count = 0;
     std::uint32_t depth = 0, batch = 0, range = 0;     // range: a puller's, the frames of a range
     std::uint64_t min_interval_ns = 0, ring_bytes = 0; // ring_bytes: an opaque stream's packed ring
     Delivery delivery = Delivery::Latest;
@@ -120,6 +132,10 @@ struct StreamMessage
     // Counts the publisher's instances from 1, so a follower can order them and see one it missed.
     // 0: the publisher did not say.
     std::uint64_t instance_number = 0;
+    // Made when the Publisher is, and the same across its instances: a subscriber's parts held
+    // from another publisher are sent again.
+    std::uint64_t publisher_id = 0;
+    std::vector<std::uint64_t> part_revisions; // of each part, the newest; 0 before the first
 };
 std::string format(const OpenMessage &);
 std::string format(const CloseMessage &);
@@ -142,17 +158,19 @@ struct SessionMessage
 {
     std::uint64_t session = 0;
 };
-// One layout for every stream: 48 bytes, then the record. `position` is where a packed ring's
+// One layout for every stream: 56 bytes, then the record. `position` is where a packed ring's
 // frame is placed, counted from the session's first byte, so its subscriber takes nothing from
-// the order of arrival. An array stream's frame has a slot of its own and states 0.
+// the order of arrival. An array stream's frame has a slot of its own and states 0. `revision`
+// is the publisher's newest revision of its parts when the frame was published: of each part,
+// the frame names the newest revision up to it, which the session was sent before the frame.
 struct FrameMessage
 {
     std::uint64_t session = 0, sequence = 0, payload_bytes = 0, index = 0, timestamp_ns = 0,
-                  position = 0;
+                  position = 0, revision = 0;
     std::array<std::byte, 1024> record{};
     std::uint16_t record_bytes = 0;
 };
-inline constexpr std::size_t k_frame_fixed_bytes = 48;
+inline constexpr std::size_t k_frame_fixed_bytes = 56;
 // One layout for every stream: 24 bytes. `bytes` is where the last credited frame ends in a
 // packed ring, counted from the session's first byte; an array stream's Credit states 0.
 struct CreditMessage
@@ -163,6 +181,12 @@ struct CreditMessage
 // reserved: zero when sent, ignored when read. `missing` is a set's, the frames no puller
 // received: 0 in every End but a puller's. `outcome` is the instance's as its End is sent:
 // 0 when none is stated.
+// A revision of a retained part, by its index in the description's parts: 32 bytes, with the
+// part's `bytes` as the data. It takes no credit and no slot.
+struct PartMessage
+{
+    std::uint64_t session = 0, part = 0, revision = 0, bytes = 0;
+};
 struct EndMessage
 {
     std::uint64_t session = 0, sequences = 0, frames = 0;
@@ -174,10 +198,11 @@ struct EndMessage
 std::array<std::byte, 8> encode(const SessionMessage &);
 bool decode(std::span<const std::byte>, SessionMessage &);
 std::size_t encode_into(std::span<std::byte>, const FrameMessage &);
-// packed: the stream is opaque, so its frames have their position, 8 bytes more.
 bool decode(std::span<const std::byte>, std::size_t record_bytes, FrameMessage &);
 std::array<std::byte, 24> encode(const CreditMessage &);
 bool decode(std::span<const std::byte>, CreditMessage &);
+std::array<std::byte, 32> encode(const PartMessage &);
+bool decode(std::span<const std::byte>, PartMessage &);
 std::array<std::byte, 40> encode(const EndMessage &);
 bool decode(std::span<const std::byte>, EndMessage &);
 std::uint64_t get64(const std::byte *) noexcept;

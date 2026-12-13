@@ -504,6 +504,40 @@ struct ControlTable
     }
 };
 
+// A subscription's retained parts: of each part its description declares, the two highest
+// revisions received. A view never changes: a part that arrives makes a new one, and each batch
+// keeps the view it was delivered with, so the revisions its frames name stay while it is held.
+struct PartsView
+{
+    std::uint64_t publisher_id = 0;
+    std::vector<PartDescription> declared;
+    std::vector<std::array<PartRevision, 2>> revisions; // by declared part, the higher first
+
+    int find(std::string_view name) const
+    {
+        auto part = std::ranges::find(declared, name, &PartDescription::name);
+        return part == declared.end() ? -1 : int(part - declared.begin());
+    }
+    // The revision of a part that a frame naming `revision` reads: the newest up to it.
+    const PartRevision *named(std::size_t part, std::uint64_t revision) const
+    {
+        for(const auto &kept : revisions[part])
+            if(kept.number && kept.number <= revision)
+                return &kept;
+        return nullptr;
+    }
+    // Keeps a revision among the two highest: false when it is not one of them.
+    static bool keep(std::array<PartRevision, 2> &kept, PartRevision revision)
+    {
+        if(revision.number > kept[0].number)
+            kept = {std::move(revision), std::move(kept[0])};
+        else if(revision.number > kept[1].number && revision.number != kept[0].number)
+            kept[1] = std::move(revision);
+        else
+            return false;
+        return true;
+    }
+};
 struct Sub;
 struct SubOpMeta
 {
@@ -520,6 +554,7 @@ struct BatchRow
     std::atomic<bool> recorded{false}; // the view ended and recorded the event
     GpuStream gpu_stream;
     GpuEvent event; // made at setup, recorded again for each view of the row
+    std::shared_ptr<const PartsView> parts; // the parts as the batch was delivered
 };
 struct Rings
 {
@@ -528,6 +563,7 @@ struct Rings
     std::byte *payload = nullptr;
     std::vector<std::byte> records;
     std::vector<std::uint64_t> placements; // an opaque stream's frames: position, length
+    std::vector<std::uint64_t> revisions;  // each frame's parts revision, with parts declared
     std::vector<BatchRow> batches;
     IndexRing released; // the loop asks every turn, and parks on wake to wait
     Wake wake;
@@ -573,6 +609,15 @@ struct Sub final : Owner
     std::array<std::byte, 4096> own_address{};
     std::uint16_t own_address_bytes = 0;
     std::array<std::byte, 24> credit_header{};
+    // The loop writes the view, and reads it without the lock; other threads read it under it.
+    mutable std::mutex parts_mutex;
+    std::shared_ptr<const PartsView> parts_view;
+    std::shared_ptr<const PartsView> carried; // held from the previous series, given at prepare
+    std::vector<std::uint64_t> part_bytes;    // of each declared part, its size or its most
+    // Two receives of a part at most: the publisher sends the next once this one has its bytes.
+    std::vector<std::byte> part_ops;
+    std::array<std::pair<std::uint32_t, PartRevision>, 2> part_receives;
+    std::uint32_t parts_receiving = 0;
     IndexRing queue{IndexRing::Fd::Lazy}; // read sleeps on the queue; fd() makes it polled
     std::atomic<bool> stop{false}, close{false};
     bool ready = false, failed = false, quarantined = false, fenced = false, gap = false;
@@ -613,6 +658,10 @@ struct Sub final : Owner
     void begin();
     SubOpMeta *recv_op(std::uint32_t);
     SubOpMeta *ctrl_op(unsigned);
+    SubOpMeta *part_op(unsigned);
+    void on_part_recv(SubOpMeta *, ucs_status_t);
+    void part_landed(std::uint32_t part, PartRevision);
+    std::shared_ptr<const PartsView> parts() const;
     void send_credit(std::uint64_t);
     void on_recv(SubOpMeta *, ucs_status_t);
     void on_ctrl(SubOpMeta *, ucs_status_t);

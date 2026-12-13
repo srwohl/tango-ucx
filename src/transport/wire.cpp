@@ -127,6 +127,44 @@ json parse_json(std::string_view doc)
         return json(json::value_t::discarded);
     return json::parse(doc, nullptr, false);
 }
+// An array part's element and shape, or a part of bytes' maximum.
+json part_json(const PartDescription &part)
+{
+    json j = {{"name", part.name}};
+    if(part.max_bytes)
+        j["max_bytes"] = part.max_bytes;
+    else
+        j.update(
+            {{"element", k_element_names.at(std::size_t(part.element))}, {"shape", part.shape}});
+    return j;
+}
+bool parse_part(const json &j, PartDescription &part)
+{
+    std::string_view name, element;
+    if(!j.is_object() || !string_key(j, "name", k_max_part_name, name) || !valid_part_name(name))
+        return false;
+    part = {std::string(name), Element::Bytes, {}, 0};
+    if(j.contains("max_bytes"))
+        return !j.contains("shape") && !j.contains("element") &&
+               unsigned_key(j, "max_bytes", std::numeric_limits<std::uint64_t>::max(),
+                            part.max_bytes) &&
+               part.max_bytes;
+    auto shape = j.find("shape");
+    if(!string_key(j, "element", 8, element) || shape == j.end() || !shape->is_array() ||
+       shape->empty() || shape->size() > 8)
+        return false;
+    auto e = std::ranges::find(k_element_names, element);
+    if(e == k_element_names.end())
+        return false;
+    part.element = Element(e - k_element_names.begin());
+    for(const auto &extent : *shape)
+    {
+        if(!extent.is_number_unsigned() || extent.get<std::uint64_t>() == 0)
+            return false;
+        part.shape.push_back(extent.get<std::uint64_t>());
+    }
+    return true;
+}
 Status parse_open(const json &j, OpenMessage &m)
 {
     constexpr auto max64 = std::numeric_limits<std::uint64_t>::max();
@@ -146,6 +184,21 @@ Status parse_open(const json &j, OpenMessage &m)
     if(!ok || (j.contains("ring_bytes") &&
                !(unsigned_key(j, "ring_bytes", max64, m.ring_bytes) && m.ring_bytes)))
         return Malformed;
+    auto held = j.find("held");
+    if(!unsigned_key(j, "publisher_id", max64, m.publisher_id) || held == j.end() ||
+       !held->is_array() || held->size() > m.held.size())
+        return Malformed;
+    for(const auto &part : *held)
+    {
+        std::string_view name;
+        auto &entry = m.held[m.held_count++];
+        if(!part.is_object() || !string_key(part, "name", k_max_part_name, name) ||
+           !valid_part_name(name) || !unsigned_key(part, "revision", max64, entry.revision) ||
+           !entry.revision)
+            return Malformed;
+        entry.name_bytes = std::uint8_t(name.size());
+        std::memcpy(entry.name.data(), name.data(), name.size());
+    }
     auto require = j.find("require");
     if(require == j.end() || !require->is_array() || require->size() > k_max_required)
         return Malformed;
@@ -184,6 +237,8 @@ std::string format(const OpenMessage &m)
               {"require", json::array()},
               {"session", m.session},
               {"instance_id", m.instance_id},
+              {"publisher_id", m.publisher_id},
+              {"held", json::array()},
               {"depth", m.depth},
               {"batch", m.batch},
               {"min_interval_ns", m.min_interval_ns},
@@ -191,6 +246,9 @@ std::string format(const OpenMessage &m)
               {"gpu", m.gpu},
               {"label", std::string(m.label.data(), m.label_bytes)},
               {"address", hex({m.address.data(), m.address_bytes})}};
+    for(const auto &part : std::span(m.held).first(m.held_count))
+        j["held"].push_back({{"name", std::string(part.name.data(), part.name_bytes)},
+                             {"revision", part.revision}});
     if(m.ring_bytes)
         j["ring_bytes"] = m.ring_bytes;
     if(m.delivery == Delivery::Pull)
@@ -219,6 +277,7 @@ std::string format(const StreamMessage &m)
     json j = {{"interface", interface(k_stream)},
               {"instance_id", m.instance_id},
               {"instance_number", m.instance_number},
+              {"publisher_id", m.publisher_id},
               {"element", k_element_names.at(std::size_t(d.element))}};
     // An opaque stream has no shape, so a 3.0 subscriber, which needs one, refuses it before Open.
     if(d.max_payload_bytes)
@@ -231,6 +290,13 @@ std::string format(const StreamMessage &m)
               {"max_sessions", m.max_sessions}});
     if(!d.application_text.empty())
         j["application_text"] = d.application_text;
+    j["parts"] = json::array();
+    for(std::size_t i = 0; i < d.parts.size(); ++i)
+    {
+        auto part = part_json(d.parts[i]);
+        part["revision"] = i < m.part_revisions.size() ? m.part_revisions[i] : 0;
+        j["parts"].push_back(std::move(part));
+    }
     return dump(j);
 }
 bool valid_text(std::string_view text)
@@ -287,6 +353,20 @@ Status parse(std::string_view doc, StreamMessage &m)
        !unsigned_key(j, "instance_number", std::numeric_limits<std::uint64_t>::max(),
                      m.instance_number))
         return Malformed;
+    auto parts = j.find("parts");
+    if(!unsigned_key(j, "publisher_id", std::numeric_limits<std::uint64_t>::max(),
+                     m.publisher_id) ||
+       !m.publisher_id || parts == j.end() || !parts->is_array() || parts->size() > k_max_parts)
+        return Malformed;
+    for(const auto &entry : *parts)
+    {
+        auto &part = m.description.parts.emplace_back();
+        auto &revision = m.part_revisions.emplace_back();
+        if(!parse_part(entry, part) ||
+           !unsigned_key(entry, "revision", std::numeric_limits<std::uint64_t>::max(), revision) ||
+           std::ranges::count(m.description.parts, part.name, &PartDescription::name) > 1)
+            return Malformed;
+    }
     m.description.element = Element(e - k_element_names.begin());
     m.description.field_bytes = std::uint32_t(field_bytes);
     m.description.field_dtype = dtype;
@@ -372,6 +452,7 @@ std::size_t encode_into(std::span<std::byte> b, const FrameMessage &m)
     put64(b.data() + 24, m.index);
     put64(b.data() + 32, m.timestamp_ns);
     put64(b.data() + 40, m.position);
+    put64(b.data() + 48, m.revision);
     std::memcpy(b.data() + fixed, m.record.data(), m.record_bytes);
     return n;
 }
@@ -386,6 +467,7 @@ bool decode(std::span<const std::byte> b, std::size_t record_bytes, FrameMessage
     m.index = get64(b.data() + 24);
     m.timestamp_ns = get64(b.data() + 32);
     m.position = get64(b.data() + 40);
+    m.revision = get64(b.data() + 48);
     m.record_bytes = std::uint16_t(record_bytes);
     std::memcpy(m.record.data(), b.data() + fixed, record_bytes);
     return true;
@@ -403,6 +485,22 @@ bool decode(std::span<const std::byte> b, CreditMessage &m)
     if(b.size() < 24)
         return false;
     m = {get64(b.data()), get64(b.data() + 8), get64(b.data() + 16)};
+    return true;
+}
+std::array<std::byte, 32> encode(const PartMessage &m)
+{
+    std::array<std::byte, 32> b{};
+    put64(b.data(), m.session);
+    put64(b.data() + 8, m.part);
+    put64(b.data() + 16, m.revision);
+    put64(b.data() + 24, m.bytes);
+    return b;
+}
+bool decode(std::span<const std::byte> b, PartMessage &m)
+{
+    if(b.size() < 32)
+        return false;
+    m = {get64(b.data()), get64(b.data() + 8), get64(b.data() + 16), get64(b.data() + 24)};
     return true;
 }
 std::array<std::byte, 40> encode(const EndMessage &m)
@@ -452,6 +550,7 @@ Offer parse_ucx_stream(std::string_view document)
                                      ? "UcxStream speaks another tango-ucx major version"
                                      : "UcxStream is not a valid tango-ucx-stream document");
     Offer offer{std::move(m.description), {}, m.instance_id};
+    offer.publisher_id = m.publisher_id;
     offer.limits.allow_every = m.allow_every;
     offer.limits.max_sessions = m.max_sessions;
     offer.instance_number = m.instance_number;

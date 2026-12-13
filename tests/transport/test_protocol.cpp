@@ -78,7 +78,7 @@ struct FakePublisher
     {
         wire::FrameMessage f{peer.session + session_offset, sequence, 128, sequence, 1, position};
         f.record_bytes = 8;
-        std::array<std::byte, 56> header;
+        std::array<std::byte, 64> header;
         std::array<std::byte, 128> payload{};
         wire::encode_into(header, f);
         peer.send(wire::Frame, header, payload);
@@ -108,7 +108,7 @@ struct OpaqueFake
     {
         wire::FrameMessage f{peer.session, sequence, bytes, sequence, 1, position};
         f.record_bytes = 8;
-        std::array<std::byte, 56> header;
+        std::array<std::byte, 64> header;
         std::vector<std::byte> payload(bytes);
         for(std::size_t i = 0; i < bytes; ++i)
             payload[i] = test::opaque_byte(sequence, i);

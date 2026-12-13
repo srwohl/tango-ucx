@@ -11,7 +11,7 @@ namespace TangoUcx
 struct Batch::Copy
 {
     std::vector<std::byte> payload, records;
-    std::vector<std::uint64_t> placements;
+    std::vector<std::uint64_t> placements, revisions;
 };
 Batch::Batch(std::shared_ptr<transport::Rings> r, std::uint32_t first)
     : rings_(std::move(r)), first_(first)
@@ -24,6 +24,9 @@ Batch::Batch(std::shared_ptr<transport::Rings> r, std::uint32_t first)
     record_stride_ = rings_->plan.sizes.record_stride;
     payload_ = rings_->payload + std::uint64_t(first) * frame_bytes_;
     records_ = rings_->record(first);
+    parts_ = row.parts;
+    if(!rings_->revisions.empty())
+        revisions_ = rings_->revisions.data() + first;
     if(rings_->plan.sizes.opaque)
     {
         placements_ = rings_->placements.data() + 2ull * first;
@@ -34,10 +37,12 @@ Batch::Batch(Batch &&o) noexcept
     : rings_(std::move(o.rings_)), copy_(std::move(o.copy_)),
       first_(std::exchange(o.first_, ~std::uint32_t{0})), frames_(o.frames_),
       frame_bytes_(o.frame_bytes_), record_stride_(o.record_stride_), payload_(o.payload_),
-      records_(o.records_), placements_(o.placements_)
+      records_(o.records_), placements_(o.placements_), parts_(std::move(o.parts_)),
+      revisions_(o.revisions_)
 {
     o.frames_ = 0;
     o.payload_ = o.records_ = nullptr;
+    o.revisions_ = nullptr;
 }
 Batch &Batch::operator=(Batch &&o) noexcept
 {
@@ -54,8 +59,11 @@ Batch &Batch::operator=(Batch &&o) noexcept
         payload_ = o.payload_;
         records_ = o.records_;
         placements_ = o.placements_;
+        parts_ = std::move(o.parts_);
+        revisions_ = o.revisions_;
         o.frames_ = 0;
         o.payload_ = o.records_ = nullptr;
+        o.revisions_ = nullptr;
     }
     return *this;
 }
@@ -102,6 +110,26 @@ const void *Batch::records() const
 {
     return records_;
 }
+std::uint64_t Batch::part_revision(std::string_view name, std::size_t i) const
+{
+    if(i >= frames_)
+        throw std::out_of_range("batch frame");
+    int part = parts_ ? parts_->find(name) : -1;
+    if(part < 0)
+        throw std::invalid_argument("the description declares no part '" + std::string(name) + "'");
+    const auto *revision = parts_->named(std::size_t(part), revisions_ ? revisions_[i] : 0);
+    if(!revision)
+        throw std::runtime_error("part '" + std::string(name) +
+                                 "' did not arrive before its frame");
+    return revision->number;
+}
+std::span<const std::byte> Batch::part(std::string_view name, std::size_t i) const
+{
+    auto number = part_revision(name, i);
+    const auto &kept = parts_->revisions[std::size_t(parts_->find(name))];
+    const auto &revision = kept[0].number == number ? kept[0] : kept[1];
+    return {revision.bytes->data(), revision.bytes->size()};
+}
 bool Batch::gpu() const
 {
     return rings_ && rings_->plan.gpu;
@@ -122,6 +150,8 @@ Batch Batch::copy() const
     else
         std::memcpy(c->payload.data(), payload_, c->payload.size());
     std::memcpy(c->records.data(), records_, c->records.size());
+    if(revisions_)
+        c->revisions.assign(revisions_, revisions_ + frames_);
     Batch b;
     b.copy_ = std::move(c);
     b.frames_ = frames_;
@@ -130,6 +160,8 @@ Batch Batch::copy() const
     b.payload_ = b.copy_->payload.data();
     b.records_ = b.copy_->records.data();
     b.placements_ = placements_ ? b.copy_->placements.data() : nullptr;
+    b.parts_ = parts_;
+    b.revisions_ = revisions_ ? b.copy_->revisions.data() : nullptr;
     return b;
 }
 // The view ends when its hold does: the event is recorded after every kernel the application

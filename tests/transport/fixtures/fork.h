@@ -52,7 +52,7 @@ inline bool write_text(int fd, std::string_view s)
 inline std::string read_text(int fd)
 {
     std::uint32_t n = 0;
-    if(!read_all(fd, &n, sizeof(n)) || n > 16384)
+    if(!read_all(fd, &n, sizeof(n)) || n > 32768)
         return {};
     std::string s(n, '\0');
     if(!read_all(fd, s.data(), s.size()))

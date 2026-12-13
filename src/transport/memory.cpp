@@ -258,9 +258,9 @@ SubscriptionPlan plan_subscription(const Offer &o, const SubscriptionOptions &op
     p.batch_size = options.batch;
     p.max_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(options.max_wait).count();
     p.op_stride = std::uint32_t(align(add({request, 16}), 64));
-    auto per = add({p.sizes.frame_bytes, p.sizes.record_stride, p.op_stride, 64, 12});
+    auto per = add({p.sizes.frame_bytes, p.sizes.record_stride, p.op_stride, 64, 12, 8});
     auto parts = parts_charge(o.description);
-    auto fixed = add({k_sub_fixed, mul(3, p.op_stride), k_region_charge, parts});
+    auto fixed = add({k_sub_fixed, mul(5, p.op_stride), k_region_charge, parts});
     if(parts && options.budget <= fixed)
         throw std::invalid_argument(std::format(
             "budget {} holds no receive ring beside the parts, which take {} bytes held twice",

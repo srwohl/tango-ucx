@@ -84,6 +84,8 @@ Batch::payload
 Batch::payload_bytes
 Batch::release_after
 Batch::records
+Batch::part
+Batch::part_revision
 Batch::gpu
 Batch::copy
 Batch::gpu_view

@@ -21,6 +21,7 @@ struct Offer
     PublisherLimits limits;
     std::uint64_t instance_id = 0;
     std::uint64_t instance_number = 0; // 0: the publisher did not say
+    std::uint64_t publisher_id = 0;
 };
 
 // A UCX command's JSON document in, its reply document out; parsed on the calling thread.
@@ -47,13 +48,16 @@ class PendingSubscription
     Subscription start(std::string_view open_reply, Deadline, Closer) &&;
 
   private:
-    friend PendingSubscription prepare(const Offer &, SubscriptionOptions);
+    friend PendingSubscription prepare(const Offer &, SubscriptionOptions,
+                                       std::shared_ptr<const PartsView>);
     struct Impl;
     explicit PendingSubscription(std::unique_ptr<Impl>);
     std::unique_ptr<Impl> p_;
 };
 
-PendingSubscription prepare(const Offer &, SubscriptionOptions = {});
+// `carried`: the parts a following subscription holds from the publisher's earlier series.
+PendingSubscription prepare(const Offer &, SubscriptionOptions = {},
+                            std::shared_ptr<const PartsView> carried = nullptr);
 // An Open the publisher refused. `later`: the series cannot take it, and a later one may.
 // `again`: the same series may take it once a session or the loop is free.
 struct Refused : std::runtime_error

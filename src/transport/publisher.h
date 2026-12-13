@@ -79,6 +79,8 @@ struct SourceSlot
         std::function<void()> done;
         bool gpu_accessed = false; // the device wrote the payload through gpu_payload
         GpuStream gpu_stream;      // on this stream
+        // The parts' revision the frame names, taken as it is published; 0 without parts.
+        std::uint64_t revision = 0;
     };
     // The handoff from the device to the loop. The device stores it last, after the
     // publication, and the loop loads it first, before reading the publication. The store is
@@ -323,6 +325,11 @@ struct PubRow
     wire::Reason reason = wire::FinishedReason;
     std::int64_t retired_ns = 0;
     ControlEntry *close_reply = nullptr;
+    // Of each part, the two highest revisions the subscriber holds, as it keeps them. One part
+    // is sent at a time, and counts in in_flight; it is held once its send completes.
+    std::array<std::array<std::uint64_t, 2>, wire::k_max_parts> held{};
+    PartRevision part_sending;
+    std::uint32_t part_sending_index = 0;
 
     bool in_use() const // a session holds the row: it is not Free
     {
@@ -657,6 +664,9 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     bool source_failed = false;
     bool begin_waits = false; // a begin waits for this finished instance: its wait is pressure
     std::shared_ptr<Pub> self_keep;
+    // Of each part, the revision the frame being routed names, and the revision it was found for.
+    std::vector<PartRevision> named_parts;
+    std::uint64_t named_for = 0;
 
     Pub(std::shared_ptr<Engine>, Description, PublisherPlan);
 
@@ -747,6 +757,17 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     void send_end(std::uint32_t);
     void start_teardown(std::uint32_t, OpKind);
     void send_frame(std::uint32_t, std::uint32_t, std::int64_t, int copy = -1);
+    // Of each part, the revision a frame that names `revision` needs: the newest up to it.
+    const std::vector<PartRevision> &parts_named(std::uint64_t revision);
+    // Whether the session holds each part of `named`. When not, one it lacks is sent, unless a
+    // part is being sent to it already.
+    bool holds_parts(std::uint32_t, const std::vector<PartRevision> &named);
+    // Before a frame goes: a latest session that lacks a part it names skips it, and the frame
+    // waits for an every session or puller that lacks one. The row it waits for, if any.
+    std::optional<std::uint32_t> parts_before(const SourceSlot &, Recipients &);
+    // Before End: whether the session holds the newest revision of every part.
+    bool parts_before_end(std::uint32_t);
+    void send_part(std::uint32_t, std::uint32_t part, const PartRevision &);
     void send_control(std::uint32_t, OpKind, std::uint8_t, std::span<const std::byte>);
     void on_send(OpMeta *, ucs_status_t);
     void on_control(OpMeta *, ucs_status_t);

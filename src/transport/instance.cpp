@@ -153,9 +153,21 @@ Outcome Pub::outcome() const
         return Outcome::Failed;
     return phase.stated().value_or(Outcome::Cancelled);
 }
+// The parts' newest revisions are shared. While the next instance is made, the store may hold
+// its parts already, and this one's then show none.
 wire::StreamMessage Pub::stream_message() const
 {
-    return {instance_id, description, limits.allow_every, limits.max_sessions, instance_number};
+    wire::StreamMessage message{instance_id,         description,     limits.allow_every,
+                                limits.max_sessions, instance_number, engine->parts.publisher_id};
+    std::lock_guard lock(engine->parts.m);
+    const auto &stored = engine->parts.parts;
+    for(std::size_t part = 0; part < description.parts.size(); ++part)
+        message.part_revisions.push_back(
+            part < stored.size() && stored[part].declared.name == description.parts[part].name &&
+                    !stored[part].revisions.empty()
+                ? stored[part].revisions.back().number
+                : 0);
+    return message;
 }
 bool Pub::done() const
 {
@@ -316,6 +328,8 @@ void Pub::publish_slot(std::uint32_t slot_index, std::optional<std::uint64_t> ti
         publication.source_offset =
             std::uint64_t(buffer.value_or(slot_index)) * plan.sizes.frame_bytes;
     publication.done = std::move(done);
+    if(!description.parts.empty())
+        publication.revision = engine->parts.publish();
     if(publication.gpu_accessed)
         gpu_runtime()->record(slot.event, publication.gpu_stream);
     UCX_TRACE(Publish, instance_id, publication.payload_bytes, 0, slot_index);
@@ -397,6 +411,84 @@ void Pub::start_teardown(std::uint32_t row_index, OpKind kind)
                                                       : ucp_ep_close_nbx(row.ep, &params));
 }
 
+const std::vector<PartRevision> &Pub::parts_named(std::uint64_t revision)
+{
+    if(named_for == revision && revision != UINT64_MAX)
+        return named_parts;
+    auto &store = engine->parts;
+    std::lock_guard lock(store.m);
+    named_parts.clear();
+    // A draining instance's description may no longer be the store's: it sends no part then.
+    if(store.parts.size() == description.parts.size())
+        for(std::size_t part = 0; part < store.parts.size(); ++part)
+        {
+            const auto *named = store.named(part, revision);
+            named_parts.push_back(named ? *named : PartRevision{});
+        }
+    named_for = revision;
+    return named_parts;
+}
+bool Pub::holds_parts(std::uint32_t row_index, const std::vector<PartRevision> &named)
+{
+    auto &row = rows[row_index];
+    for(std::uint32_t part = 0; part < named.size(); ++part)
+    {
+        auto number = named[part].number;
+        if(!number || row.held[part][0] == number || row.held[part][1] == number)
+            continue;
+        if(!row.part_sending.number && row.ep)
+            send_part(row_index, part, named[part]);
+        return false;
+    }
+    return true;
+}
+std::optional<std::uint32_t> Pub::parts_before(const SourceSlot &slot, Recipients &to)
+{
+    if(description.parts.empty())
+        return {};
+    const auto &named = parts_named(slot.publication.revision);
+    std::optional<std::uint32_t> waits_for;
+    for(auto row_index : to.send | to.copy)
+    {
+        if(holds_parts(row_index, named))
+            continue;
+        if(latest.members().has(row_index))
+        {
+            to.send.remove(row_index);
+            to.copy.remove(row_index);
+            to.skip.add(row_index);
+        }
+        else if(!waits_for)
+            waits_for = row_index;
+    }
+    return waits_for;
+}
+bool Pub::parts_before_end(std::uint32_t row_index)
+{
+    return description.parts.empty() || holds_parts(row_index, parts_named(UINT64_MAX));
+}
+// Sent from host memory, by rendezvous: its send completes once the subscriber has the bytes,
+// and the frame that names it goes only then.
+void Pub::send_part(std::uint32_t row_index, std::uint32_t part, const PartRevision &revision)
+{
+    auto &row = rows[row_index];
+    auto &operation = *operations.control(row_index, OpKind::Part);
+    assert(!operation.in_flight && !row.part_sending.number);
+    row.part_sending = revision;
+    row.part_sending_index = part;
+    const auto &bytes = *revision.bytes;
+    auto encoded =
+        wire::encode(wire::PartMessage{row.session, part, revision.number, bytes.size()});
+    auto header = operations.header(&operation);
+    assert(encoded.size() <= header.size());
+    std::memcpy(header.data(), encoded.data(), encoded.size());
+    ++row.in_flight;
+    auto params = prepare(operation, bytes.empty() ? 0 : UCP_AM_SEND_FLAG_RNDV);
+    params.op_attr_mask |= UCP_OP_ATTR_FIELD_MEMORY_TYPE;
+    params.memory_type = UCS_MEMORY_TYPE_HOST;
+    complete_if_done(operation, ucp_am_send_nbx(row.ep, wire::Part, header.data(), encoded.size(),
+                                                bytes.data(), bytes.size(), &params));
+}
 void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int64_t now, int copy)
 {
     auto &row = rows[row_index];
@@ -412,6 +504,7 @@ void Pub::send_frame(std::uint32_t slot_index, std::uint32_t row_index, std::int
     frame_message.position = row.ring.next_position(publication.payload_bytes);
     frame_message.index = frame_record.index();
     frame_message.timestamp_ns = frame_record.timestamp();
+    frame_message.revision = publication.revision;
     frame_message.record_bytes = plan.sizes.padded_field_bytes;
     std::memcpy(frame_message.record.data(), frame_record.fields(), frame_message.record_bytes);
     auto header = operations.header(&operation);
@@ -477,6 +570,23 @@ void Pub::on_control(OpMeta *operation, ucs_status_t status)
             if(status != UCS_OK && status != UCS_ERR_CANCELED && row.live())
                 retire(row_index, RetireCause::TransportFailed);
             return;
+        case OpKind::Part:
+        {
+            count_down(row.in_flight);
+            auto sent = std::exchange(row.part_sending, {});
+            if(status == UCS_OK)
+            {
+                // As the subscriber keeps them: the two highest revisions it received.
+                auto &held = row.held[row.part_sending_index];
+                if(sent.number > held[0])
+                    held = {sent.number, held[0]};
+                else if(sent.number > held[1] && sent.number != held[0])
+                    held[1] = sent.number;
+            }
+            else if(status != UCS_ERR_CANCELED && row.live())
+                retire(row_index, RetireCause::TransportFailed);
+            return;
+        }
         case OpKind::Flush:
             if(row.teardown == Teardown::Flushing) // a late close may have overtaken it
                 row.teardown = Teardown::Flushed;
@@ -617,6 +727,21 @@ void Pub::open(ControlEntry &entry)
     if(log.bytes && open_message.delivery == Delivery::Latest && !row.min_interval_ns)
         row.min_interval_ns = k_latest_interval_ns;
     row.label.set({open_message.label.data(), open_message.label_bytes});
+    // The revisions it holds from this publisher are not sent again; from another, all are.
+    if(open_message.publisher_id == engine->parts.publisher_id)
+        for(const auto &held : std::span(open_message.held).first(open_message.held_count))
+        {
+            auto part = std::ranges::find(description.parts,
+                                          std::string_view(held.name.data(), held.name_bytes),
+                                          &PartDescription::name);
+            if(part == description.parts.end())
+                continue;
+            auto &revisions = row.held[part - description.parts.begin()];
+            if(held.revision > revisions[0])
+                revisions = {held.revision, revisions[0]};
+            else if(held.revision > revisions[1] && held.revision != revisions[0])
+                revisions[1] = held.revision;
+        }
     try
     {
         row.ep = worker->endpoint({open_message.address.data(), open_message.address_bytes}, &row,
@@ -702,7 +827,8 @@ void Pub::end_leavers()
     {
         auto &row = rows[row_index];
         if(row.state != SessionState::Ready || row.in_flight ||
-           (phase.load() != Phase::Ended && pull.owes(*this, row_index)))
+           (phase.load() != Phase::Ended && pull.owes(*this, row_index)) ||
+           !parts_before_end(row_index))
             continue;
         send_end(row_index);
         pull.remove(row, phase.was_started());
@@ -723,9 +849,16 @@ bool Pub::route_next(std::int64_t now)
     if(source == GpuEventState::Failed)
         fail_source(slot);
     PubRow *puller = nullptr;
+    Recipients to;
     if(!slot.publication.cancel)
     {
-        if(auto waits_for = admit(slot, puller))
+        auto waits_for = admit(slot, puller);
+        if(!waits_for)
+        {
+            to = recipients(slot, puller, now);
+            waits_for = parts_before(slot, to);
+        }
+        if(waits_for)
         {
             route_blocked = waits_for;
             route_blocked_bytes = slot.publication.payload_bytes;
@@ -739,11 +872,14 @@ bool Pub::route_next(std::int64_t now)
     {
         UCX_TRACE(RouteCancelled, instance_id, 0, 0, slot_index);
         ++slots_routed; // it uses no frame index, and goes to nobody
-        return true;
     }
-    auto to = recipients(slot, puller, now);
-    ++slots_routed;
-    route_frame(slot_index, to, now);
+    else
+    {
+        ++slots_routed;
+        route_frame(slot_index, to, now);
+    }
+    if(slot.publication.revision) // the parts it named may go once no other frame names them
+        engine->parts.routed(slot.publication.revision);
     return true;
 }
 // Whether the device's writes to a posted slot are done: a host source's are, and a GPU source's
@@ -815,7 +951,8 @@ void Pub::send_ends()
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
     {
         auto &row = rows[row_index];
-        if(row.state == SessionState::Ready && row.in_flight == 0 && !end_waits.has(row_index))
+        if(row.state == SessionState::Ready && row.in_flight == 0 && !end_waits.has(row_index) &&
+           parts_before_end(row_index))
             send_end(row_index);
     }
 }
