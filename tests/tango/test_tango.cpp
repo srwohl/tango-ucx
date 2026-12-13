@@ -467,8 +467,8 @@ TEST_CASE("a following subscription to a device without UCX commands throws at o
 }
 
 // A device server that hangs while a following subscription reads it: SIGSTOP leaves its socket
-// open, so a Tango call waits for the proxy's timeout. Hidden: it fails today and takes about
-// 75 s; docs/roadmap.md's known edges give the numbers. Run it with test_tango "[.hang]".
+// open, so a Tango call waits for the proxy's timeout. Hidden: a pull follower's next and every
+// close still fail, and it takes over a minute; docs/roadmap.md's known edges give the numbers. Run it with test_tango "[.hang]".
 TEST_CASE("close and next of a following subscription keep their deadlines while the device "
           "server hangs",
           "[.hang]")

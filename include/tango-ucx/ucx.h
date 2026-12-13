@@ -361,7 +361,7 @@ class Subscription
     friend struct transport::Follow;
     explicit Subscription(std::unique_ptr<transport::Sub>);
     std::unique_ptr<transport::Sub> s_;
-    std::unique_ptr<transport::Follow> f_;
+    std::shared_ptr<transport::Follow> f_;
 };
 
 } // namespace TangoUcx

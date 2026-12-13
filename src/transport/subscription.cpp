@@ -1122,12 +1122,12 @@ void Subscription::leave(Deadline d)
     if(!s_->closer(wire::format(wire::CloseMessage{s_->session, true}), d))
         throw std::runtime_error("the publisher refused the leave or did not answer");
     if(f_)
-        f_->stop();
+        f_->stop(d);
 }
 void Subscription::close(Deadline d)
 {
     if(f_)
-        f_->stop();
+        f_->stop(d);
     if(!s_ || !s_->loop.joinable())
         return;
     auto *s = s_.get();
