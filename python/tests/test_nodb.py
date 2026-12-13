@@ -252,6 +252,7 @@ def test_nodb_batch_part_gives_the_mask_each_frame_names_as_a_read_only_array(se
         assert proxy.command_inout("Publish", 2) == 2
         proxy.command_inout("Mask", 5)
         assert proxy.command_inout("Publish", 1) == 1
+        proxy.command_inout("Mask", 9)  # after the last frame: read from the subscription
         proxy.command_inout("Finish")
         masks, revisions, kept = [], [], []
         for batch in subscription:
@@ -268,6 +269,9 @@ def test_nodb_batch_part_gives_the_mask_each_frame_names_as_a_read_only_array(se
         assert masks == [3, 3, 5]
         assert revisions[0] == revisions[1] < revisions[2]
         assert subscription.outcome == "end"
+        last = subscription.part("mask")
+        assert int(last[3, 3]) == 9 and not last.flags.writeable
+        assert subscription.part_revision("mask") > revisions[2]
     # An array keeps its batch's part after the batch and the subscription are gone.
     del batch
     gc.collect()

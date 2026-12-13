@@ -369,6 +369,31 @@ py::ssize_t checked_ssize(std::uint64_t value)
     return static_cast<py::ssize_t>(value);
 }
 
+const PartDescription &declared_part(const Description &description, const std::string &name)
+{
+    auto declared = std::ranges::find(description.parts, name, &PartDescription::name);
+    if(declared == description.parts.end())
+        throw py::key_error("the description declares no part '" + name + "'");
+    return *declared;
+}
+// A retained part as a read-only array: an array part in its element and shape, a part of bytes
+// as uint8. With a base the array shares the bytes, which the base keeps; without one it copies.
+py::array part_array(const PartDescription &declared, std::span<const std::byte> bytes,
+                     py::handle base)
+{
+    auto dtype =
+        declared.max_bytes ? py::dtype::of<std::uint8_t>() : payload_dtype(declared.element);
+    std::vector<py::ssize_t> shape;
+    if(declared.max_bytes)
+        shape.push_back(checked_ssize(bytes.size()));
+    for(auto extent : declared.shape)
+        shape.push_back(checked_ssize(extent));
+    auto *data = const_cast<std::byte *>(bytes.data());
+    py::array result = base ? py::array(dtype, shape, data, base) : py::array(dtype, shape, data);
+    result.attr("setflags")(py::arg("write") = false);
+    return result;
+}
+
 class PythonBatch
 {
   public:
@@ -442,28 +467,14 @@ class PythonBatch
     {
         if(frame >= batch_.frames())
             throw py::index_error("batch frame");
-        auto declared = std::ranges::find(description_.parts, name, &PartDescription::name);
-        if(declared == description_.parts.end())
-            throw py::key_error("the description declares no part '" + name + "'");
-        const auto bytes = batch_.part(name, frame);
-        auto dtype =
-            declared->max_bytes ? py::dtype::of<std::uint8_t>() : payload_dtype(declared->element);
-        std::vector<py::ssize_t> shape;
-        if(declared->max_bytes)
-            shape.push_back(checked_ssize(bytes.size()));
-        for(auto extent : declared->shape)
-            shape.push_back(checked_ssize(extent));
-        py::array result(dtype, shape, const_cast<std::byte *>(bytes.data()), py::cast(self));
-        result.attr("setflags")(py::arg("write") = false);
-        return result;
+        const auto &declared = declared_part(description_, name);
+        return part_array(declared, batch_.part(name, frame), py::cast(self));
     }
     std::uint64_t part_revision(const std::string &name, std::size_t frame) const
     {
         if(frame >= batch_.frames())
             throw py::index_error("batch frame");
-        if(std::ranges::find(description_.parts, name, &PartDescription::name) ==
-           description_.parts.end())
-            throw py::key_error("the description declares no part '" + name + "'");
+        declared_part(description_, name);
         return batch_.part_revision(name, frame);
     }
 
@@ -709,6 +720,18 @@ class PythonSubscription
         subscription_.leave(deadline);
     }
 
+    // The newest revision of a part once the series ended after End, copied: next frees it.
+    py::array part(const std::string &name) const
+    {
+        const auto &declared = declared_part(subscription_.description(), name);
+        return part_array(declared, subscription_.part(name), py::handle());
+    }
+    std::uint64_t part_revision(const std::string &name) const
+    {
+        declared_part(subscription_.description(), name);
+        return subscription_.part_revision(name);
+    }
+
     bool next(py::handle timeout)
     {
         const auto deadline = read_deadline(timeout);
@@ -835,6 +858,8 @@ PYBIND11_MODULE(_core, module)
         .def_property_readonly("description", &PythonSubscription::description)
         .def_property_readonly("instance_number", &PythonSubscription::instance_number)
         .def("health", &PythonSubscription::health)
+        .def("part", &PythonSubscription::part, py::arg("name"))
+        .def("part_revision", &PythonSubscription::part_revision, py::arg("name"))
         .def("next", &PythonSubscription::next, py::arg("timeout") = py::none())
         .def("leave", &PythonSubscription::leave, py::arg("timeout") = 5.0)
         .def("close", &PythonSubscription::close, py::arg("timeout") = 5.0);

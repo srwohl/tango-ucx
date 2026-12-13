@@ -330,6 +330,12 @@ class Subscription
     // published but the device stopped early, or when it was closed or left first; Failed
     // otherwise.
     std::optional<Outcome> outcome() const;
+    // A retained part's newest revision, once the series has ended with End, or Cancelled after
+    // the publisher's End: results the device wrote after the last frame. Valid until next, or
+    // until the subscription is destroyed. Throws before the outcome, when the series did not end
+    // after End (it failed, or was closed first), and for a name the description does not declare.
+    std::span<const std::byte> part(std::string_view name) const;
+    std::uint64_t part_revision(std::string_view name) const;
     // Readable while a batch waits, once the series has ended, and, following, while the next
     // series waits for next. The same fd across series.
     int fd() const;

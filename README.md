@@ -112,6 +112,10 @@ mask = batch.part("mask", frame)  # read-only NumPy array in the part's element 
 revision = batch.part_revision("mask", frame)  # changes when the device writes the mask
 ```
 
+A part written after the last frame, such as a run's results, is named by no frame. Each session
+still receives the newest revision of every part before End, and once the series has ended with
+End, `subscription.part("results")` returns it as a read-only copy.
+
 On the device side, the parts go in `Description::parts`, and `Publisher::write_part` writes
 one. `ucx_start` refuses to start while a declared part has never been written. A following
 subscription keeps the parts it holds across `next`.

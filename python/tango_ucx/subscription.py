@@ -252,6 +252,14 @@ class Subscription(AsyncSubscription):
     def health(self):
         return self._native.health()
 
+    def part(self, name):
+        """A retained part's newest revision, as a read-only array, once the series ended after
+        End: results the device wrote after the last frame. Before, read Batch.part."""
+        return self._native.part(name)
+
+    def part_revision(self, name):
+        return self._native.part_revision(name)
+
     def read(self, timeout=None):
         batch = self._native.read(timeout=timeout)
         return None if batch is None else Batch(batch)

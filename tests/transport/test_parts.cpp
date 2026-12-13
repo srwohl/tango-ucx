@@ -169,6 +169,8 @@ TEST_CASE("a session gets each part before the first frame that names it, and a 
     publish_value(publisher, 2);
     publish_value(publisher, 2);
     publisher.write_part("results", bytes_of(64, 7));
+    // Results written after the last frame: no frame names them, so they wait for the end.
+    CHECK_THROWS_AS(subscription.part("results"), std::logic_error);
     publisher.finish();
 
     auto seen = read_all(subscription);
@@ -178,6 +180,36 @@ TEST_CASE("a session gets each part before the first frame that names it, and a 
     CHECK(seen[0].revision == 1);
     CHECK(seen[1].revision == 3);
     CHECK(subscription.outcome() == Outcome::End);
+    CHECK(subscription.part("results").size() == 64);
+    CHECK(subscription.part("results")[63] == std::byte{7});
+    CHECK(subscription.part_revision("results") == 4);
+    CHECK(subscription.part("mask")[0] == std::byte{2});
+    CHECK_THROWS_AS(subscription.part("flat"), std::invalid_argument);
+}
+
+TEST_CASE("a subscription's parts after the end are the newest only when its session received End")
+{
+    auto finish = GENERATE(Outcome::Cancelled, Outcome::Failed);
+    CAPTURE(int(finish));
+    Publisher publisher(with_parts({mask()}), test::small_limits());
+    publisher.write_part("mask", bytes_of(16, 1));
+    auto subscription = testing::subscribe(publisher, test::small_options());
+    publisher.ucx_start();
+    publish_value(publisher, 1);
+    publisher.write_part("mask", bytes_of(16, 2));
+    publisher.finish(finish);
+    read_all(subscription);
+    REQUIRE(subscription.outcome() == finish);
+    if(finish == Outcome::Cancelled) // a device that stopped early still sends the newest first
+        CHECK(subscription.part("mask")[0] == std::byte{2});
+    else
+        CHECK_THROWS_AS(subscription.part("mask"), std::logic_error);
+
+    // A subscription closed before its series ended never has them.
+    publisher.begin(with_parts({mask()}), test::deadline());
+    auto closed = testing::subscribe(publisher, test::small_options(Delivery::Latest));
+    closed.close(test::deadline());
+    CHECK_THROWS_AS(closed.part("mask"), std::logic_error);
 }
 
 TEST_CASE("a batch's parts stay with it and with its copy, and an undeclared name is refused")
@@ -267,6 +299,7 @@ TEST_CASE("under random writes, every, latest and pull sessions, late joiners am
             auto seen = read_all(subscription);
             for(const auto &frame : seen)
                 CHECK(frame.frame == frame.mask);
+            CHECK(subscription.part("mask")[0] == std::byte{value}); // the newest, before End
             if(&subscription == &early[0])
                 every = seen.size();
             else if(group == &early || &subscription == &late[1])

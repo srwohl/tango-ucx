@@ -69,6 +69,8 @@ SubscriptionOptions::label
 Subscription
 Subscription::read
 Subscription::outcome
+Subscription::part
+Subscription::part_revision
 Subscription::fd
 Subscription::description
 Subscription::instance_id

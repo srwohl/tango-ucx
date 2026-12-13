@@ -632,6 +632,8 @@ struct Sub final : Owner
     std::array<char, 256> failure{};
     Text<64> transport; // every lane, as a publisher's row keeps them: two RDMA rails take 35
     std::atomic<int> outcome{0};
+    // Set before the outcome when the session ended after End: its parts are then each the newest.
+    std::atomic<bool> parts_final{false};
     std::atomic<Follow *> follower{nullptr}; // told when the outcome is set
     mutable std::mutex health_mutex;
     Health observation;

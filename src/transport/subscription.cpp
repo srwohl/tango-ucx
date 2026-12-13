@@ -700,7 +700,7 @@ void Sub::decide(std::int64_t now)
             end_with(TangoUcx::Outcome::Failed);
             return;
         }
-        if(assembled == end.sequences)
+        if(assembled == end.sequences && !parts_receiving) // the newest parts came before End
         {
             if(end.missing) // a puller's own part is whole, and the set's is not
                 fail(std::format("{} frames reached no puller", end.missing));
@@ -720,6 +720,7 @@ void Sub::decide(std::int64_t now)
                                        int(end.outcome)));
                 result = TangoUcx::Outcome::Failed;
             }
+            parts_final = result != TangoUcx::Outcome::Failed;
             end_with(result);
             return;
         }
@@ -1104,6 +1105,31 @@ std::optional<Outcome> Subscription::outcome() const
     if(!s_ || !s_->outcome.load() || !s_->queue.empty())
         return {};
     return Outcome(s_->outcome.load());
+}
+// The newest revision of a part, once the series has ended after End. Before, a frame's part is
+// read from its batch, so no frame is paired with a part written after it.
+static const transport::PartRevision &newest_part(const Subscription &subscription,
+                                                  const transport::Sub *s, std::string_view name)
+{
+    if(!s)
+        throw std::logic_error("moved subscription");
+    auto view = s->parts();
+    int part = view ? view->find(name) : -1;
+    if(part < 0)
+        throw std::invalid_argument("the description declares no part '" + std::string(name) + "'");
+    if(!subscription.outcome() || !s->parts_final.load())
+        throw std::logic_error("a subscription's parts are read once its series has ended after "
+                               "End; until then, read Batch::part");
+    return view->revisions[std::size_t(part)][0]; // the view stays: no part arrives after End
+}
+std::span<const std::byte> Subscription::part(std::string_view name) const
+{
+    const auto &bytes = *newest_part(*this, s_.get(), name).bytes;
+    return {bytes.data(), bytes.size()};
+}
+std::uint64_t Subscription::part_revision(std::string_view name) const
+{
+    return newest_part(*this, s_.get(), name).number;
 }
 int Subscription::fd() const
 {
