@@ -140,7 +140,7 @@ bool Pub::quiet() const
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
     {
         const auto &row = rows[row_index];
-        if(row.in_use() && (row.in_flight || row.state == SessionState::Ready))
+        if(row.in_use() && (row.in_flight || row.before_end()))
             return false;
     }
     return true;
@@ -394,8 +394,6 @@ void Pub::send_end(std::uint32_t row_index)
     send_control(row_index, OpKind::End, wire::End, encoded);
     UCX_TRACE(EndOut, row.session, row.ring.sent);
     row.end = EndNotice::Sent;
-    if(row.state == SessionState::Ready)
-        row.state = SessionState::Ended;
 }
 const std::vector<PartRevision> &Pub::parts_named(std::uint64_t revision)
 {
@@ -457,7 +455,7 @@ void Pub::parts_ahead()
         return;
     const auto &named = parts_named(engine->parts.floor());
     for(auto row_index : ready_rows)
-        if(rows[row_index].state == SessionState::Ready && !rows[row_index].part_sending.number)
+        if(rows[row_index].before_end() && !rows[row_index].part_sending.number)
             holds_parts(row_index, named);
 }
 bool Pub::parts_before_end(std::uint32_t row_index)
@@ -677,7 +675,7 @@ void Pub::close(ControlEntry &entry)
     }
     // A ready puller that leaves stays until the ranges it holds are sent (end_leavers). Any
     // other leave is a Close.
-    if(entry.in.close.leave && pull.has(row_index) && rows[row_index].state == SessionState::Ready)
+    if(entry.in.close.leave && pull.has(row_index) && rows[row_index].before_end())
     {
         pull.leave(*this, row_index);
         engine->control.reply(entry, {wire::Ok});
@@ -817,7 +815,7 @@ void Pub::end_leavers()
     for(auto row_index : pull.leaving())
     {
         auto &row = rows[row_index];
-        if(row.state != SessionState::Ready || row.in_flight ||
+        if(!row.before_end() || row.in_flight ||
            (phase.load() != Phase::Ended && pull.owes(*this, row_index)) ||
            !parts_before_end(row_index))
             continue;
@@ -942,7 +940,7 @@ void Pub::send_ends()
     for(std::uint32_t row_index = 0; row_index < plan.row_count; ++row_index)
     {
         auto &row = rows[row_index];
-        if(row.state == SessionState::Ready && row.in_flight == 0 && !end_waits.has(row_index) &&
+        if(row.before_end() && row.in_flight == 0 && !end_waits.has(row_index) &&
            parts_before_end(row_index))
             send_end(row_index);
     }

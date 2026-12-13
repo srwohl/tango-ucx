@@ -263,19 +263,17 @@ struct SessionRing
         return std::min(frames, fit ? fit - 1 : 0);
     }
 };
-// Where a session is in its life. A row is Free until an Open is accepted, Ready while it receives
-// frames, Ended once the instance has ended and the session was sent End (finished), and Retiring
-// from the moment it leaves until its endpoint is closed and the row is Free again. Pressure is not
-// stored: pressure_row() works it out.
+// Where a session is in its life. A row is Free until an Open is accepted, Ready from then on,
+// also once it was sent End, and Retiring from the moment it leaves until its endpoint is closed
+// and the row is Free again. Pressure is not stored: pressure_row() works it out.
 enum class SessionState : std::uint8_t
 {
     Free,
     Ready,
-    Ended,
     Retiring
 };
-// The End message a session is sent once, at most: not due, due, or sent. An Ended session
-// has been sent End; a retiring one is sent End only if its cause of retirement asks for it.
+// The End message a session is sent once, at most: not due, due, or sent. A ready session is
+// sent End when its instance has ended; a retiring one only if its cause of retirement asks.
 enum class EndNotice : std::uint8_t
 {
     NotDue,
@@ -327,9 +325,13 @@ struct PubRow
     {
         return state != SessionState::Free;
     }
-    bool live() const // Ready or Ended: the session has not begun to retire
+    bool live() const // the session has not begun to retire
     {
-        return state == SessionState::Ready || state == SessionState::Ended;
+        return state == SessionState::Ready;
+    }
+    bool before_end() const // ready and not yet sent End: frames and parts may still go to it
+    {
+        return state == SessionState::Ready && end != EndNotice::Sent;
     }
 };
 struct RowObservation
