@@ -119,7 +119,7 @@ TEST_CASE("a following subscription moves to the next series with next, for each
 {
     auto delivery = GENERATE(Delivery::Every, Delivery::Latest, Delivery::Pull);
     INFO("delivery " << int(delivery));
-    Publisher publisher(test::small_description(), test::small_limits(2));
+    Publisher publisher(test::small_description(), test::small_limits(1));
     auto options = test::small_options(delivery, delivery == Delivery::Pull ? 8 : 0);
     options.follow = true;
     auto sub = testing::subscribe(publisher, options);
@@ -151,7 +151,7 @@ TEST_CASE("a following subscription moves to the next series with next, for each
 TEST_CASE("an every subscription's fd is not readable after a next that waited for the series "
           "joined ahead")
 {
-    Publisher publisher(test::small_description(), test::small_limits(2));
+    Publisher publisher(test::small_description(), test::small_limits(1));
     auto options = test::small_options();
     options.follow = true;
     auto sub = testing::subscribe(publisher, options);
