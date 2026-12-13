@@ -748,7 +748,7 @@ void Pub::open(ControlEntry &entry)
     row.state = SessionState::Ready;
     row.transport.n = std::uint8_t(worker->transports(row.ep, row.transport.c));
     row.network_devices = endpoint_network_devices(row.ep);
-    last_topology_ns = 0;
+    topology_due = true;
     ready_rows.add(row_index);
     join_delivery(row_index, open_message);
 #ifdef TANGO_UCX_TRACE
@@ -1018,6 +1018,7 @@ bool Pub::retire_pass(std::int64_t now)
             row.state = SessionState::Free;
             row.end = EndNotice::NotDue;
             row.teardown = {};
+            topology_due = true; // its network devices leave the list
             work = true;
         }
         else if(row.teardown.started() && now - row.retired_ns > k_close_ns + k_quarantine_ns)
@@ -1070,10 +1071,8 @@ void Pub::timer_pass(std::int64_t now)
 }
 void Pub::publish_health()
 {
-    auto now = now_ns();
-    if(!last_topology_ns || now - last_topology_ns >= 1'000'000'000LL)
+    if(std::exchange(topology_due, false))
     {
-        last_topology_ns = now;
         sample_topology(topology, limits.gpu >= 0 ? nullptr : source_base, plan.source_bytes);
         topology.network_devices.clear();
         for(const auto &row : rows)

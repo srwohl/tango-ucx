@@ -653,7 +653,8 @@ struct Pub final : Owner, std::enable_shared_from_this<Pub>
     std::optional<std::uint32_t> route_blocked;
     std::uint64_t route_blocked_bytes = 0;
     Topology topology;
-    std::int64_t last_topology_ns = 0;
+    // Sampled at setup and when a session's endpoint is made or closed, not on a timer.
+    bool topology_due = true;
     bool quarantined = false;
     bool source_failed = false;
     bool begin_waits = false; // a begin waits for this finished instance: its wait is pressure

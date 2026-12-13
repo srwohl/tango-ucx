@@ -242,7 +242,8 @@ Device selection does not reserve bandwidth.
 Publisher and subscription `health()` include counts, pressure, failures, negotiated
 transports and a `topology` snapshot (`Health::topology` in C++). Frame and slot counts
 are sampled about once per millisecond of progress. Subscription setup, Ready and
-outcome changes update immediately. Topology is sampled at setup and once a second.
+outcome changes update immediately. Topology is sampled at setup and when an endpoint is made
+or closed, so a progress thread that is not pinned may have moved since.
 
 | Topology field | Meaning |
 |---|---|

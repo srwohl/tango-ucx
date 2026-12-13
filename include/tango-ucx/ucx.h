@@ -124,7 +124,7 @@ struct Health
     bool memory_hooks = true;
     bool started = false; // a publisher's: ucx_start started it, before any finish()
     std::string transport, failure;
-    Topology topology; // sampled on the progress thread, at setup and once a second
+    Topology topology; // sampled on the progress thread at setup and as endpoints come and go
 };
 class Publisher;
 class Subscription;

@@ -640,7 +640,7 @@ struct Sub final : Owner
     std::int64_t last_health_ns = 0;
     int last_health_outcome = 0;
     Topology topology;
-    std::int64_t last_topology_ns = 0;
+    bool topology_due = true; // sampled at setup and once the endpoint is ready
     std::promise<void> setup_done;
     std::promise<std::string> started;
     std::promise<wire::Reply> reply_promise;

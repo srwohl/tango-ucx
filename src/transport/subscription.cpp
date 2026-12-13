@@ -393,7 +393,7 @@ void Sub::run()
             {
                 transport.n = std::uint8_t(worker->transports(ep, transport.c));
                 topology.network_devices = endpoint_network_devices(ep);
-                last_topology_ns = 0;
+                topology_due = true;
                 publish_health(now);
                 started.set_value("");
                 started_sent = true;
@@ -785,15 +785,14 @@ void Sub::publish_health(std::int64_t now)
     auto current_outcome = outcome.load(std::memory_order_relaxed);
     // Health is a sampled observation, as on the publisher. Keep setup, Ready and outcome
     // changes immediate, without locking and counting ring bits on every progress turn.
-    if(last_topology_ns && last_health_ns && now - last_health_ns < k_wait_ns &&
+    if(!topology_due && last_health_ns && now - last_health_ns < k_wait_ns &&
        current_outcome == last_health_outcome)
         return;
     last_health_ns = now;
     last_health_outcome = current_outcome;
-    bool sample = !last_topology_ns || now - last_topology_ns >= 1'000'000'000LL;
+    bool sample = std::exchange(topology_due, false);
     if(sample)
     {
-        last_topology_ns = now;
         sample_topology(topology, plan.gpu ? nullptr : receive.base(), receive.bytes());
     }
     std::lock_guard l(health_mutex);
