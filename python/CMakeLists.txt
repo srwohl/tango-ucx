@@ -6,7 +6,7 @@ find_package(pybind11 CONFIG REQUIRED)
 
 pybind11_add_module(_core MODULE _core.cpp)
 target_include_directories(_core PRIVATE "${PROJECT_SOURCE_DIR}/src/transport")
-target_link_libraries(_core PRIVATE tango-ucx-transport)
+target_link_libraries(_core PRIVATE tango-ucx) # Tango discovery, Open, Close and following
 if(TANGO_UCX_CUDA)
     target_link_libraries(_core PRIVATE tango-ucx-cuda) # memory="cuda:N" needs the runtime
 endif()

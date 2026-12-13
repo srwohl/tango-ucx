@@ -3,7 +3,10 @@
 
 #include "transport.h"
 
+#include <tango-ucx/tango.h>
 #include <tango-ucx/ucx.h>
+
+#include <tango/tango.h>
 
 #include <dlpack/dlpack.h>
 #include <pybind11/numpy.h>
@@ -588,77 +591,6 @@ class PythonGpuView
     std::optional<GpuStream> stream_;
 };
 
-class PythonCloser
-{
-  public:
-    explicit PythonCloser(py::function function) : function_(function.ptr())
-    {
-        Py_INCREF(function_);
-    }
-
-    ~PythonCloser()
-    {
-        if(function_ && python_runtime_available())
-        {
-            const auto state = PyGILState_Ensure();
-            Py_DECREF(function_);
-            PyGILState_Release(state);
-        }
-    }
-
-    bool call(std::string_view document, Deadline deadline) const
-    {
-        const double remaining =
-            std::max(0.0, std::chrono::duration<double>(deadline - Clock::now()).count());
-        if(!python_runtime_available())
-            return false;
-        py::gil_scoped_acquire acquire;
-        PyObject *doc = PyUnicode_FromStringAndSize(document.data(), document.size());
-        if(!doc)
-        {
-            PyErr_Clear();
-            return false;
-        }
-        PyObject *seconds = PyFloat_FromDouble(remaining);
-        if(!seconds)
-        {
-            Py_DECREF(doc);
-            PyErr_Clear();
-            return false;
-        }
-        PyObject *result = PyObject_CallFunctionObjArgs(function_, doc, seconds, nullptr);
-        Py_DECREF(doc);
-        Py_DECREF(seconds);
-        if(!result)
-        {
-            PyErr_Clear();
-            return false;
-        }
-        const int accepted = PyObject_IsTrue(result);
-        Py_DECREF(result);
-        if(accepted < 0)
-        {
-            PyErr_Clear();
-            return false;
-        }
-        return accepted != 0;
-    }
-
-  private:
-    static bool python_runtime_available() noexcept
-    {
-        if(Py_IsInitialized() == 0)
-            return false;
-#if PY_VERSION_HEX >= 0x030D0000
-        return Py_IsFinalizing() == 0;
-#else
-        return _Py_IsFinalizing() == 0;
-#endif
-    }
-
-    PyObject *function_ = nullptr;
-};
-
 class PythonSubscription
 {
   public:
@@ -736,55 +668,22 @@ class PythonSubscription
     int gpu_;
 };
 
-class PythonPendingSubscription
+// Tango's errors are CORBA exceptions, which Python would see only as an unknown error.
+[[noreturn]] void raise_tango(const Tango::DevFailed &failed)
 {
-  public:
-    PythonPendingSubscription(transport::PendingSubscription pending, int gpu)
-        : pending_(std::move(pending)), gpu_(gpu)
-    {
-    }
+    std::string why = "Tango failed";
+    if(failed.errors.length() > 0)
+        why = std::string(failed.errors[0].reason.in()) + ": " + failed.errors[0].desc.in();
+    throw std::runtime_error(why);
+}
 
-    std::string open_message() const
-    {
-        return pending_.open_message();
-    }
-
-    std::shared_ptr<PythonSubscription> start(const std::string &open_reply, py::object closer,
-                                              double timeout_seconds)
-    {
-        const auto deadline = deadline_after(timeout_seconds);
-        transport::Closer close;
-        if(!closer.is_none())
-        {
-            if(!PyCallable_Check(closer.ptr()))
-                throw std::invalid_argument("closer must be callable or None");
-            auto callback =
-                std::make_shared<PythonCloser>(py::reinterpret_borrow<py::function>(closer));
-            close = [callback = std::move(callback)](std::string_view document, Deadline by)
-            { return callback->call(document, by); };
-        }
-
-        std::optional<Subscription> subscription;
-        {
-            py::gil_scoped_release release;
-            subscription.emplace(std::move(pending_).start(open_reply, deadline, std::move(close)));
-        }
-        return std::make_shared<PythonSubscription>(std::move(*subscription), gpu_);
-    }
-
-  private:
-    transport::PendingSubscription pending_;
-    int gpu_;
-};
-
-std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, py::handle delivery,
-                                                   py::handle budget, py::handle batch,
-                                                   py::handle max_wait_seconds, py::handle max_rate,
-                                                   py::handle allow_gpu_over_tcp, py::handle label,
-                                                   int gpu, std::uint32_t range, int pinned,
-                                                   int progress_cpu, py::handle net_devices)
+// Discovery, Open and Close are the C++ library's: Python writes no document.
+std::shared_ptr<PythonSubscription>
+python_subscribe(const std::string &device, py::handle delivery, py::handle budget,
+                 py::handle batch, py::handle max_wait_seconds, py::handle max_rate,
+                 py::handle allow_gpu_over_tcp, py::handle label, double timeout, int gpu,
+                 std::uint32_t range, int pinned, int progress_cpu, py::handle net_devices)
 {
-    const auto document = require_string(ucx_stream_json, "ucx_stream_json");
     const auto delivery_name = require_string(delivery, "delivery");
     SubscriptionOptions options;
     if(delivery_name == "every")
@@ -820,13 +719,21 @@ std::shared_ptr<PythonPendingSubscription> prepare(py::handle ucx_stream_json, p
     options.progress_cpu = progress_cpu;
     options.net_devices = require_string(net_devices, "net_devices");
 
-    auto offer = transport::parse_ucx_stream(document);
-    std::optional<transport::PendingSubscription> pending;
+    const auto deadline = deadline_after(timeout);
+    std::optional<Subscription> subscription;
     {
         py::gil_scoped_release release;
-        pending.emplace(transport::prepare(offer, std::move(options)));
+        try
+        {
+            Tango::DeviceProxy proxy(device);
+            subscription.emplace(TangoUcx::subscribe(proxy, std::move(options), deadline));
+        }
+        catch(const Tango::DevFailed &failed)
+        {
+            raise_tango(failed);
+        }
     }
-    return std::make_shared<PythonPendingSubscription>(std::move(*pending), gpu);
+    return std::make_shared<PythonSubscription>(std::move(*subscription), gpu);
 }
 
 } // namespace
@@ -871,15 +778,9 @@ PYBIND11_MODULE(_core, module)
         .def("leave", &PythonSubscription::leave, py::arg("timeout") = 5.0)
         .def("close", &PythonSubscription::close, py::arg("timeout") = 5.0);
 
-    py::class_<PythonPendingSubscription, std::shared_ptr<PythonPendingSubscription>>(
-        module, "PendingSubscription")
-        .def("open_message", &PythonPendingSubscription::open_message)
-        .def("start", &PythonPendingSubscription::start, py::arg("open_reply"), py::arg("closer"),
-             py::arg("timeout_seconds"));
-
-    module.def("prepare", &prepare, py::arg("ucx_stream_json"), py::arg("delivery"),
+    module.def("subscribe", &python_subscribe, py::arg("device"), py::arg("delivery"),
                py::arg("budget"), py::arg("batch"), py::arg("max_wait_seconds"),
                py::arg("max_rate"), py::arg("allow_gpu_over_tcp"), py::arg("label"),
-               py::arg("gpu") = -1, py::arg("range") = 0, py::arg("pinned") = -1,
-               py::arg("progress_cpu") = -1, py::arg("net_devices") = "");
+               py::arg("timeout") = 5.0, py::arg("gpu") = -1, py::arg("range") = 0,
+               py::arg("pinned") = -1, py::arg("progress_cpu") = -1, py::arg("net_devices") = "");
 }

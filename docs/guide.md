@@ -108,16 +108,17 @@ flowchart LR
 
 **Summary.** The library has three layers. They are the transport in `src/transport`, the Tango
 adapter in `src/tango`, and an optional CUDA runtime in `src/cuda`. The Python package wraps
-the transport and makes its Tango calls through PyTango.
+the Tango adapter: discovery, Open, Close and following are the C++ library's, so the wire is
+written once.
 
 ```mermaid
 flowchart TB
-    PY["python/tango_ucx<br/>(PyTango + _core.cpp)"]
+    PY["python/tango_ucx<br/>(_core.cpp)"]
     TG["src/tango<br/>device.cpp, subscribe.cpp"]
     TR["src/transport"]
     CU["src/cuda<br/>runtime.cpp (optional)"]
     UCX[("UCX")]
-    PY --> TR
+    PY --> TG
     TG --> TR
     TR --> UCX
     TR -. "GpuRuntime interface" .-> CU

@@ -3,7 +3,6 @@
 
 import enum
 import importlib
-import json
 import math
 import re
 
@@ -11,16 +10,9 @@ from . import Failed
 from ._async import AsyncSubscription
 
 
-_MAJOR = 0  # wire::k_major in src/transport/wire.h
-_MARKER = re.compile(r"^tango-ucx/([0-9]+) (open|close)$")
 _BUDGET = re.compile(r"^\s*([0-9]+)\s*(B|KiB|MiB|GiB)\s*$", re.IGNORECASE)
 _MEMORY = re.compile(r"^(cuda|pinned):(0|[1-9][0-9]*)$")
 _UNITS = {"b": 1, "kib": 1024, "mib": 1024**2, "gib": 1024**3}
-_SYNC = {"wait": True}
-
-
-def _tango():
-    return importlib.import_module("tango")
 
 
 def _budget_bytes(value):
@@ -49,47 +41,18 @@ def _seconds(value, name):
     return seconds
 
 
-def _device_proxy(device, tango):
+def _device_name(device):
+    """A device's full name, for the library's own Tango proxy: a name as given, or a
+    tango.DeviceProxy's, with its host and port when it has no database."""
     if isinstance(device, str):
-        return tango.DeviceProxy(device)
-    return device
-
-
-def _commands(proxy, tango):
-    dev_string = tango.CmdArgType.DevString
-    found = {}
-    other_major = None
-    for command in proxy.command_list_query():
-        description = getattr(command, "in_type_desc", "")
-        match = _MARKER.fullmatch(description) if isinstance(description, str) else None
-        if not match or command.in_type != dev_string or command.out_type != dev_string:
-            continue
-        major, role = int(match.group(1)), match.group(2)
-        if major != _MAJOR:
-            other_major = major
-            continue
-        if description != f"tango-ucx/{_MAJOR} {role}":
-            continue
-        if role in found:
-            raise RuntimeError("device has two sets of tango-ucx commands")
-        found[role] = command.cmd_name
-    if "open" not in found or "close" not in found:
-        if other_major is not None:
-            raise RuntimeError(
-                f"device speaks tango-ucx/{other_major}; this library speaks tango-ucx/{_MAJOR}"
-            )
-        raise RuntimeError("device has no tango-ucx commands")
-    return found["open"], found["close"]
-
-
-def _command(proxy, name, document, tango, timeout=None, green_mode=None):
-    kwargs = {
-        **_SYNC,
-        "green_mode": tango.GreenMode.Synchronous if green_mode is None else green_mode,
-    }
-    if timeout is not None:
-        kwargs["timeout"] = timeout
-    return proxy.command_inout(name, document, **kwargs)
+        return device
+    try:
+        name = device.dev_name()
+        if not device.is_dbase_used():
+            return f"{device.get_dev_host()}:{device.get_dev_port()}/{name}#dbase=no"
+        return f"tango://{device.get_db_host()}:{device.get_db_port()}/{name}"
+    except AttributeError as error:
+        raise TypeError("device must be a device name or a tango.DeviceProxy") from error
 
 
 class Delivery(enum.Enum):
@@ -116,9 +79,11 @@ def subscribe(
     label="",
     progress_cpu=-1,
     net_devices="",
+    timeout=5.0,
 ):
-    """Opens a session of `delivery` on the device. A puller takes `range` frames at each of its
-    turns: at least 1 for PULL, and 0 for the others. `max_rate` is LATEST's only."""
+    """Opens a session of `delivery` on the device, a name or a tango.DeviceProxy. A puller takes
+    `range` frames at each of its turns: at least 1 for PULL, and 0 for the others. `max_rate` is
+    LATEST's only. `timeout` bounds the wait for the Open."""
     if not isinstance(delivery, Delivery):
         raise ValueError("delivery must be a tango_ucx.Delivery")
     if isinstance(range, bool) or not isinstance(range, int) or range < 0:
@@ -148,18 +113,11 @@ def subscribe(
         raise ValueError("net_devices must be a string without NUL")
     if net_devices:
         native_options["net_devices"] = net_devices
-
-    tango = _tango()
-    proxy = _device_proxy(device, tango)
-    open_name, close_name = _commands(proxy, tango)
-    stream = proxy.read_attribute("UcxStream").value
-    if not isinstance(stream, str):
-        raise RuntimeError("UcxStream is not a JSON string")
+    timeout = _seconds(timeout, "timeout")
 
     _core = importlib.import_module("tango_ucx._core")
-
-    pending = _core.prepare(
-        stream,
+    native = _core.subscribe(
+        _device_name(device),
         delivery.value,
         budget,
         batch,
@@ -167,34 +125,9 @@ def subscribe(
         max_rate,
         allow_gpu_over_tcp,
         label,
+        timeout,
         **native_options,
     )
-    open_reply = _command(proxy, open_name, pending.open_message(), tango)
-
-    def close_command(document, timeout):
-        try:
-            reply = _command(
-                proxy,
-                close_name,
-                document,
-                tango,
-                timeout,
-                tango.GreenMode.Futures,
-            )
-        except (
-            TimeoutError,
-            tango.DevFailed,
-            tango.ConnectionFailed,
-            tango.CommunicationFailed,
-        ):
-            return False
-        try:
-            result = json.loads(reply)
-            return isinstance(result, dict) and result.get("status") == "ok"
-        except (TypeError, ValueError):
-            return False
-
-    native = pending.start(open_reply, close_command, 5.0)
     return Subscription(native)
 
 

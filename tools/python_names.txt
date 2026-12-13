@@ -21,6 +21,7 @@ allow_gpu_over_tcp
 label
 progress_cpu
 net_devices
+timeout
 
 # Subscription, and the callbacks helper it returns
 read

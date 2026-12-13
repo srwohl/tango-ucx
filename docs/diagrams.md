@@ -51,7 +51,7 @@ flowchart LR
             GPU["<b>GPU runtime</b>, optional<br/><code>src/cuda/runtime.cpp</code>"]
         end
         subgraph STA["Tango adapter"]
-            SUBSCRIBE["<b>every, latest, pull</b><br/>finds the UCX commands<br/>by their markers<br/>C++: <code>src/tango/subscribe.cpp</code><br/>Python: <code>python/tango_ucx</code>, through PyTango"]
+            SUBSCRIBE["<b>every, latest, pull</b><br/>finds the UCX commands<br/>by their markers<br/>C++: <code>src/tango/subscribe.cpp</code><br/>Python: <code>python/tango_ucx</code>, through the C++ one"]
         end
         APP["<b>Application</b><br/>C++, or Python<br/>through <code>tango_ucx</code>"]
     end
