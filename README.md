@@ -100,6 +100,22 @@ views borrow receive memory. Holding a batch, NumPy view or DLPack tensor holds 
 receive storage. Use `batch.copy()` for an independent host copy when processing needs
 to retain data. Release borrowed views promptly so the publisher can reuse the storage.
 
+### Retained parts
+
+A device may declare retained parts beside its frames: a flat field, a mask or a run's
+results. Each part is an array, or bytes up to a maximum. The device writes a part whenever it
+changes, and each session receives it before the first frame that names it. A frame names the
+revision of each part that was in effect when the frame was published.
+
+```python
+mask = batch.part("mask", frame)  # read-only NumPy array in the part's element and shape
+revision = batch.part_revision("mask", frame)  # changes when the device writes the mask
+```
+
+On the device side, the parts go in `Description::parts`, and `Publisher::write_part` writes
+one. `ucx_start` refuses to start while a declared part has never been written. A following
+subscription keeps the parts it holds across `next`.
+
 | Python `memory` option | Receive path | Application access |
 |---|---|---|
 | `"host"` (default) | Host memory | NumPy arrays or per-frame bytes |

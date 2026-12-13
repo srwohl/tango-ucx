@@ -122,6 +122,18 @@ class Device : public TANGO_BASE_CLASS
         description.max_payload_bytes = std::uint64_t(a.lvalue[0]);
         prepare(Tango::DevLong(sessions));
     }
+    // Writes the retained part "mask", 4 by 4 of u8, each byte `value`. The first call declares it
+    // and begins the next instance with it.
+    void mask(Tango::DevLong value)
+    {
+        if(description.parts.empty())
+        {
+            description.parts.push_back({"mask", Element::U8, {4, 4}, 0});
+            begin();
+        }
+        std::vector<std::byte> bytes(16, std::byte(value));
+        publisher->write_part("mask", bytes);
+    }
     // Publishes one opaque frame: its application fields, then its payload.
     void publish_bytes(const Tango::DevVarCharArray &a)
     {
@@ -233,6 +245,14 @@ class DeviceClass : public Tango::DeviceClass
                                                const Tango::DevVarLongStringArray *a = nullptr;
                                                c.extract(in, a);
                                                d.opaque(*a);
+                                               return c.insert();
+                                           }));
+        command_list.push_back(new Command("Mask", Tango::DEV_LONG, Tango::DEV_VOID,
+                                           [](Command &c, Device &d, const CORBA::Any &in)
+                                           {
+                                               Tango::DevLong value = 0;
+                                               c.extract(in, value);
+                                               d.mask(value);
                                                return c.insert();
                                            }));
         command_list.push_back(new Command("PublishBytes", Tango::DEVVAR_CHARARRAY, Tango::DEV_VOID,

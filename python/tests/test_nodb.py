@@ -238,6 +238,42 @@ def test_nodb_follow_reads_each_series_in_turn_and_tells_a_stopped_one(server):
         assert subscription.next(timeout=1) is False
 
 
+def test_nodb_batch_part_gives_the_mask_each_frame_names_as_a_read_only_array(server):
+    import tango
+
+    proxy = tango.DeviceProxy(server[1])
+    proxy.set_timeout_millis(10_000)
+    proxy.command_inout("Mask", 3)
+    with tango_ucx.subscribe(proxy, batch=1, max_wait=0.05) as subscription:
+        parts = subscription.description["parts"]
+        assert [(p["name"], p["element"], p["shape"], p["max_bytes"]) for p in parts] == [
+            ("mask", "u8", (4, 4), 0)
+        ]
+        assert proxy.command_inout("Publish", 2) == 2
+        proxy.command_inout("Mask", 5)
+        assert proxy.command_inout("Publish", 1) == 1
+        proxy.command_inout("Finish")
+        masks, revisions, kept = [], [], []
+        for batch in subscription:
+            mask = batch.part("mask", 0)
+            assert mask.shape == (4, 4) and mask.dtype == np.uint8
+            assert not mask.flags.writeable
+            with pytest.raises(KeyError):
+                batch.part("other", 0)
+            with pytest.raises(IndexError):
+                batch.part("mask", 1)
+            masks.append(int(mask[0, 0]))
+            revisions.append(batch.part_revision("mask", 0))
+            kept.append(mask)
+        assert masks == [3, 3, 5]
+        assert revisions[0] == revisions[1] < revisions[2]
+        assert subscription.outcome == "end"
+    # An array keeps its batch's part after the batch and the subscription are gone.
+    del batch
+    gc.collect()
+    assert [int(mask[3, 3]) for mask in kept] == [3, 3, 5]
+
+
 def test_nodb_pullers_share_the_frames_a_range_at_a_time_and_stop_at_end(server):
     import tango
 

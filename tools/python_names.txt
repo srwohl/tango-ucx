@@ -41,6 +41,8 @@ stop
 # Batch, GpuView and Failed
 array
 payload
+part
+part_revision
 records
 frames
 gpu

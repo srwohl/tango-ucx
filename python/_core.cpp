@@ -135,6 +135,20 @@ py::dict description_dict(const Description &description)
     result["field_dtype"] = description.field_dtype;
     result["max_payload_bytes"] = description.max_payload_bytes; // nonzero: an opaque stream
     result["application_text"] = description.application_text;
+    py::list parts;
+    for(const auto &part : description.parts)
+    {
+        py::dict entry;
+        entry["name"] = part.name;
+        entry["element"] = element_name(part.element);
+        py::tuple part_shape(part.shape.size());
+        for(std::size_t i = 0; i < part.shape.size(); ++i)
+            part_shape[i] = py::int_(part.shape[i]);
+        entry["shape"] = std::move(part_shape);
+        entry["max_bytes"] = part.max_bytes; // nonzero: bytes up to this many
+        parts.append(std::move(entry));
+    }
+    result["parts"] = std::move(parts);
     return result;
 }
 
@@ -419,6 +433,38 @@ class PythonBatch
                          const_cast<std::byte *>(bytes.data()), py::cast(self));
         result.attr("setflags")(py::arg("write") = false);
         return result;
+    }
+
+    // A retained part as the frame names it: an array part in its element and shape, a part of
+    // bytes as uint8. The batch keeps its bytes.
+    py::array part(const std::shared_ptr<PythonBatch> &self, const std::string &name,
+                   std::size_t frame) const
+    {
+        if(frame >= batch_.frames())
+            throw py::index_error("batch frame");
+        auto declared = std::ranges::find(description_.parts, name, &PartDescription::name);
+        if(declared == description_.parts.end())
+            throw py::key_error("the description declares no part '" + name + "'");
+        const auto bytes = batch_.part(name, frame);
+        auto dtype =
+            declared->max_bytes ? py::dtype::of<std::uint8_t>() : payload_dtype(declared->element);
+        std::vector<py::ssize_t> shape;
+        if(declared->max_bytes)
+            shape.push_back(checked_ssize(bytes.size()));
+        for(auto extent : declared->shape)
+            shape.push_back(checked_ssize(extent));
+        py::array result(dtype, shape, const_cast<std::byte *>(bytes.data()), py::cast(self));
+        result.attr("setflags")(py::arg("write") = false);
+        return result;
+    }
+    std::uint64_t part_revision(const std::string &name, std::size_t frame) const
+    {
+        if(frame >= batch_.frames())
+            throw py::index_error("batch frame");
+        if(std::ranges::find(description_.parts, name, &PartDescription::name) ==
+           description_.parts.end())
+            throw py::key_error("the description declares no part '" + name + "'");
+        return batch_.part_revision(name, frame);
     }
 
     py::array records(const std::shared_ptr<PythonBatch> &self) const
@@ -761,6 +807,12 @@ PYBIND11_MODULE(_core, module)
         .def(
             "payload", [](const std::shared_ptr<PythonBatch> &batch, std::size_t frame)
             { return batch->payload(batch, frame); }, py::arg("frame"))
+        .def(
+            "part",
+            [](const std::shared_ptr<PythonBatch> &batch, const std::string &name,
+               std::size_t frame) { return batch->part(batch, name, frame); },
+            py::arg("name"), py::arg("frame"))
+        .def("part_revision", &PythonBatch::part_revision, py::arg("name"), py::arg("frame"))
         .def("copy", &PythonBatch::copy)
         .def("release_after", &PythonBatch::release_after, py::arg("stream") = py::none())
         .def(

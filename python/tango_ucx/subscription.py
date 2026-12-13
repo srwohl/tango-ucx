@@ -151,6 +151,13 @@ class Batch:
     def payload(self, frame):
         return self._native.payload(frame)
 
+    def part(self, name, frame):
+        """A retained part as frame `frame` names it, as a read-only array."""
+        return self._native.part(name, frame)
+
+    def part_revision(self, name, frame):
+        return self._native.part_revision(name, frame)
+
     @property
     def records(self):
         """Read-only host records view, backed by cached storage for this batch."""
