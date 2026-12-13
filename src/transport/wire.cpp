@@ -23,10 +23,12 @@ constexpr std::string_view k_open = "tango-ucx-open", k_close = "tango-ucx-close
 constexpr std::array<std::string_view, 3> k_delivery_names{"every", "latest", "pull"};
 constexpr std::array<std::string_view, 11> k_element_names{
     "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "bytes"};
-constexpr std::array<std::string_view, 13> k_status_names{
+constexpr std::array<std::string_view, 14> k_status_names{
     "ok",         "malformed", "version",  "instance_id",     "every-refused",
     "no-session", "endpoint",  "finished", "unknown-session", "busy",
-    "timeout",    "started",   "range"};
+    "timeout",    "started",   "range",    "unsupported"};
+// The features an Open may require that this build understands.
+constexpr std::array<std::string_view, 0> k_features{};
 
 std::string interface(std::string_view name)
 {
@@ -145,6 +147,20 @@ Status parse_open(const json &j, OpenMessage &m)
     if(!ok || (j.contains("ring_bytes") &&
                !(unsigned_key(j, "ring_bytes", max64, m.ring_bytes) && m.ring_bytes)))
         return Malformed;
+    auto require = j.find("require");
+    if(require == j.end() || !require->is_array() || require->size() > k_max_required)
+        return Malformed;
+    bool known = true;
+    for(const auto &feature : *require)
+    {
+        if(!feature.is_string() || feature.get_ref<const std::string &>().empty() ||
+           feature.get_ref<const std::string &>().size() > k_max_label)
+            return Malformed;
+        known = known && std::ranges::find(k_features, feature.get_ref<const std::string &>()) !=
+                             k_features.end();
+    }
+    if(!known)
+        return Unsupported;
     m.depth = std::uint32_t(depth);
     m.batch = std::uint32_t(batch);
     m.range = std::uint32_t(range);
@@ -162,6 +178,7 @@ std::string_view status_name(Status s)
 std::string format(const OpenMessage &m)
 {
     json j = {{"interface", interface(k_open)},
+              {"require", json::array()},
               {"session", m.session},
               {"instance_id", m.instance_id},
               {"depth", m.depth},

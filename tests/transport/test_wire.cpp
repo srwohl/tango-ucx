@@ -85,7 +85,7 @@ void sweep(const Bytes &good, const Round &round)
 TEST_CASE("control documents match their golden JSON and round-trip")
 {
     auto open = wire::format(golden_open());
-    CHECK(open == R"({"interface":"tango-ucx-open/0.4","session":7340032917504811,)"
+    CHECK(open == R"({"interface":"tango-ucx-open/0.4","require":[],"session":7340032917504811,)"
                   R"("instance_id":12648430,"depth":256,"batch":16,"min_interval_ns":0,)"
                   R"("delivery":"every","gpu":false,"label":"archiver","address":"0a3fff"})");
     wire::Request r;
@@ -117,7 +117,7 @@ TEST_CASE("control documents match their golden JSON and round-trip")
     CHECK(back.status == wire::Ok);
     CHECK(back.address_bytes == 2);
     CHECK(back.address[0] == std::byte{0x7c});
-    for(int s = wire::Ok; s <= wire::Range; ++s)
+    for(int s = wire::Ok; s <= wire::Unsupported; ++s)
     {
         REQUIRE(wire::parse(wire::format(wire::Reply{wire::Status(s)}), back));
         CHECK(back.status == s);
@@ -137,35 +137,52 @@ TEST_CASE("before 1.0 readers accept only their own version, and unknown keys")
     CHECK(reply.status == wire::Busy);
 }
 
+TEST_CASE("an Open that requires a feature this publisher does not know is refused as unsupported")
+{
+    auto open = wire::format(golden_open());
+    CHECK(status_of(replace(open, R"("require":[])", R"("require":["parts"])")) ==
+          wire::Unsupported);
+    CHECK(status_of(replace(open, R"("require":[])", R"("require":["parts","layout"])")) ==
+          wire::Unsupported);
+}
+
 TEST_CASE("malformed control documents are refused")
 {
     auto open = wire::format(golden_open());
-    for(auto key : {"session", "instance_id", "depth", "batch", "min_interval_ns", "delivery",
-                    "gpu", "label", "address"})
+    for(auto key : {"require", "session", "instance_id", "depth", "batch", "min_interval_ns",
+                    "delivery", "gpu", "label", "address"})
         CHECK(status_of(without(open, key)) == wire::Malformed);
-    for(const auto &bad : {std::string("{"),
-                           std::string("[]"),
-                           std::string("null"),
-                           std::string(R"({"session":1})"),
-                           replace(open, "open/0.4", "open/0"),
-                           replace(open, "open/0.4", "open/x.0"),
-                           replace(open, "tango-ucx-open", "tango-ucx-other"),
-                           replace(open, "7340032917504811", "0"),
-                           replace(open, "7340032917504811", "-1"),
-                           replace(open, "7340032917504811", "1.5"),
-                           replace(open, "7340032917504811", "\"1\""),
-                           replace(open, R"("depth":256)", R"("depth":0)"),
-                           replace(open, R"("depth":256)", R"("depth":65537)"),
-                           replace(open, R"("batch":16)", R"("batch":257)"),
-                           replace(open, R"("delivery":"every")", R"("delivery":"all")"),
-                           replace(open, R"("gpu":false)", R"("gpu":0)"),
-                           replace(open, "archiver", std::string(65, 'x')),
-                           replace(open, "0a3fff", "0a3ff"),
-                           replace(open, "0a3fff", "0a3fzz"),
-                           replace(open, "0a3fff", ""),
-                           replace(open, "0a3fff", std::string(8194, 'a')),
-                           open + std::string(wire::k_max_document, ' '),
-                           wire::format(wire::CloseMessage{0})})
+    for(const auto &bad :
+        {std::string("{"),
+         std::string("[]"),
+         std::string("null"),
+         std::string(R"({"session":1})"),
+         replace(open, "open/0.4", "open/0"),
+         replace(open, "open/0.4", "open/x.0"),
+         replace(open, "tango-ucx-open", "tango-ucx-other"),
+         replace(open, "7340032917504811", "0"),
+         replace(open, "7340032917504811", "-1"),
+         replace(open, "7340032917504811", "1.5"),
+         replace(open, "7340032917504811", "\"1\""),
+         replace(open, R"("depth":256)", R"("depth":0)"),
+         replace(open, R"("depth":256)", R"("depth":65537)"),
+         replace(open, R"("batch":16)", R"("batch":257)"),
+         replace(open, R"("delivery":"every")", R"("delivery":"all")"),
+         replace(open, R"("gpu":false)", R"("gpu":0)"),
+         replace(open, R"("require":[])", R"("require":"parts")"),
+         replace(open, R"("require":[])", R"("require":[""])"),
+         replace(open, R"("require":[])", R"("require":[7])"),
+         replace(open, R"("require":[])", R"("require":[")" + std::string(65, 'x') + R"("])"),
+         replace(open, R"("require":[])",
+                 R"("require":["a","a","a","a","a","a","a","a","a",)"
+                 R"("a","a","a","a","a","a","a","a"])"),
+         replace(open, "archiver", std::string(65, 'x')),
+         replace(open, "0a3fff", "0a3ff"),
+         replace(open, "0a3fff", "0a3fzz"),
+         replace(open, "0a3fff", ""),
+         replace(open, "0a3fff", std::string(8194, 'a')),
+         open + std::string(wire::k_max_document, ' '),
+         wire::format(wire::CloseMessage{0})})
         CHECK(status_of(bad) == wire::Malformed);
     wire::Reply reply;
     CHECK_FALSE(wire::parse(R"({"interface":"tango-ucx-reply/0.4","status":"fine"})", reply));

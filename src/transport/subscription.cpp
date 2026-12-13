@@ -46,6 +46,8 @@ std::string status_text(wire::Status s)
                    "there at its start";
         case wire::Range:
             return "a range is whole batches, fits the receive ring, and is the same for a set";
+        case wire::Unsupported:
+            return "publisher lacks a feature this subscriber requires";
         default:
             return "malformed or refused control message";
     }

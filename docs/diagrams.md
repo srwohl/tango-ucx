@@ -362,9 +362,10 @@ Why a session retires (`RetireCause`) decides whether End is due.
 
 "Counts as failed" is what `UcxFailedEvery` counts, for every sessions and pullers.
 
-An Open that is not accepted leaves the row free. Its answer gives one of ten statuses. They
+An Open that is not accepted leaves the row free. Its answer gives one of eleven statuses. They
 are `instance_id`, `finished`, `every-refused`, `started`, `malformed`, `range`, `no-session`,
-`endpoint`, `busy` and `timeout`.
+`endpoint`, `busy`, `timeout` and `unsupported`, for an Open whose `require` names a feature
+the publisher does not know.
 
 ## 7. Subscription states
 

@@ -17,6 +17,7 @@
 # retired key <name>                       never to be used again
 
 key open interface string
+key open require list:string                 # features the publisher must know, or refuse
 key open session u64
 key open instance_id u64
 key open depth u32
@@ -104,6 +105,7 @@ enum status busy
 enum status timeout
 enum status started
 enum status range
+enum status unsupported
 
 # Ready (SessionMessage), 8 bytes.
 field SessionMessage 0 session u64

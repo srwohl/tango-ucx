@@ -49,7 +49,8 @@ enum Status : std::uint16_t
     Busy,
     Timeout,
     Started,
-    Range
+    Range,
+    Unsupported
 };
 // Why a session ended, in End. 0 is no reason, so a zeroed End never reads as finished. A
 // value this build does not know is kept as it came, and means the session failed.
@@ -68,6 +69,11 @@ inline constexpr bool holds_device(Delivery delivery)
     return delivery != Delivery::Latest;
 }
 // Control plane: JSON documents carried by the UCX commands.
+//
+// An Open lists in `require` the features its publisher must understand, by name. A publisher
+// refuses an Open that names one it does not know with Unsupported, instead of ignoring it. This
+// build knows none, and its subscriber requires none.
+inline constexpr std::size_t k_max_required = 16;
 struct OpenMessage
 {
     std::uint64_t session = 0, instance_id = 0;
