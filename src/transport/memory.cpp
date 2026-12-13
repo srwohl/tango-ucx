@@ -118,6 +118,40 @@ Sizes sizes_of(const Description &d)
             opaque};
 }
 
+std::uint64_t part_bytes(const PartDescription &part)
+{
+    if(!wire::valid_part_name(part.name))
+        throw std::invalid_argument(
+            "a part's name is 1 to 64 letters, digits, '_', '-', '.' or '/'");
+    if(part.max_bytes ? !part.shape.empty() : part.shape.empty() || part.shape.size() > 8)
+        throw std::invalid_argument(std::format("part '{}': an array part has 1 to 8 extents, and "
+                                                "a part of bytes a maximum and no shape",
+                                                part.name));
+    auto n = part.max_bytes ? part.max_bytes : element_bytes(part.element);
+    for(auto e : part.shape)
+    {
+        if(!e)
+            throw std::invalid_argument(std::format("part '{}': a zero extent", part.name));
+        n = mul(n, e);
+    }
+    return n;
+}
+std::uint64_t parts_charge(const Description &d)
+{
+    if(d.parts.size() > wire::k_max_parts)
+        throw std::invalid_argument("a description declares at most 16 parts");
+    std::uint64_t charge = 0;
+    for(std::size_t i = 0; i < d.parts.size(); ++i)
+    {
+        for(std::size_t j = 0; j < i; ++j)
+            if(d.parts[j].name == d.parts[i].name)
+                throw std::invalid_argument(
+                    std::format("part '{}' is declared twice", d.parts[i].name));
+        charge = add({charge, mul(2, part_bytes(d.parts[i]))});
+    }
+    return charge;
+}
+
 void check_limits(const PublisherLimits &l)
 {
     if(l.gpu < -1 || (l.gpu >= 0 && !registered_gpu))
@@ -142,8 +176,13 @@ PublisherPlan plan_publisher(const Description &d, const PublisherLimits &l, std
     p.op_stride = std::uint32_t(align(add({request, sizeof(OpMeta), p.sizes.header_bytes}), 64));
     auto per = add({p.sizes.frame_bytes, p.sizes.record_stride, mul(p.row_count, p.op_stride),
                     sizeof(std::uint64_t) + sizeof(std::uint16_t), l.gpu >= 0 ? 64ull : 0ull});
+    auto parts = parts_charge(d);
     auto fixed = add({k_pub_fixed, PublisherOperations::control_bytes(p.row_count, p.op_stride),
-                      k_region_charge});
+                      k_region_charge, parts});
+    if(parts && l.budget <= fixed)
+        throw std::invalid_argument(std::format(
+            "budget {} holds no source ring beside the parts, which take {} bytes held twice",
+            l.budget, parts));
     auto room = l.budget > fixed ? l.budget - fixed : 0;
     auto fits = room / per;
     auto slots = std::min<std::uint64_t>(fits, k_max_source_slots);
@@ -220,7 +259,12 @@ SubscriptionPlan plan_subscription(const Offer &o, const SubscriptionOptions &op
     p.max_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(options.max_wait).count();
     p.op_stride = std::uint32_t(align(add({request, 16}), 64));
     auto per = add({p.sizes.frame_bytes, p.sizes.record_stride, p.op_stride, 64, 12});
-    auto fixed = add({k_sub_fixed, mul(3, p.op_stride), k_region_charge});
+    auto parts = parts_charge(o.description);
+    auto fixed = add({k_sub_fixed, mul(3, p.op_stride), k_region_charge, parts});
+    if(parts && options.budget <= fixed)
+        throw std::invalid_argument(std::format(
+            "budget {} holds no receive ring beside the parts, which take {} bytes held twice",
+            options.budget, parts));
     auto fits = options.budget > fixed ? (options.budget - fixed) / per : 0;
     auto cap = p.event_gpu >= 0 ? k_max_gpu_depth : k_max_depth;
     auto depth = std::min<std::uint64_t>(fits, cap);

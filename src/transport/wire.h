@@ -24,6 +24,9 @@ inline constexpr std::size_t k_max_text = 2048;
 inline constexpr std::size_t k_max_address = 4096;
 inline constexpr std::size_t k_max_label = 64;
 inline constexpr std::size_t k_max_detail = 128;
+// A description's retained parts, and the bytes of a part's name.
+inline constexpr std::size_t k_max_parts = 16;
+inline constexpr std::size_t k_max_part_name = 64;
 // The UCX commands' type descriptions; a client finds the commands by them.
 inline constexpr const char *k_open_marker = "tango-ucx/0 open";
 inline constexpr const char *k_close_marker = "tango-ucx/0 close";
@@ -127,6 +130,8 @@ bool parse(std::string_view, Reply &);
 Status parse(std::string_view, StreamMessage &);
 // Whether UcxStream carries a text unchanged. It must be UTF-8 and no longer than k_max_text.
 bool valid_text(std::string_view);
+// A part's name: 1 to 64 letters, digits, '_', '-', '.' or '/', so it needs no escape.
+bool valid_part_name(std::string_view);
 std::string_view status_name(Status);
 std::string_view delivery_name(Delivery);
 

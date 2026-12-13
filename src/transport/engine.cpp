@@ -75,6 +75,9 @@ Engine::Engine(PublisherLimits limits) : limits(std::move(limits))
 {
     check_limits(this->limits);
     control.wake = &wake;
+    do
+        parts.publisher_id = random64();
+    while(!parts.publisher_id);
 }
 Engine::~Engine()
 {
@@ -281,6 +284,7 @@ void Engine::make_instance(BeginRequest &request)
         instance->source_memh = arena.memh();
     }
     instance->instance_number = ++instances;
+    parts.declare(instance->description.parts);
     instance->setup();
     UCX_TRACE(InstanceBegin, instance->instance_id, std::uint64_t(instance->source_base),
               instance->plan.source_bytes, instance->plan.slot_count);

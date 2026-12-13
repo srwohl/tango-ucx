@@ -158,11 +158,22 @@ std::optional<Slot> Publisher::acquire(Deadline deadline, std::size_t bytes)
         return {};
     return Slot(std::move(pub), slot_index);
 }
+namespace
+{
+// A consumer that silently lacks a part is the failure retained parts are for.
+void check_parts_written(const transport::Engine &engine)
+{
+    if(auto name = engine.parts.unwritten())
+        throw std::logic_error(
+            std::format("part '{}' was never written: write it before ucx_start", *name));
+}
+} // namespace
 // No slot is granted before this, and no every Open is accepted after it.
 void Publisher::ucx_start()
 {
     if(auto pub = p_ ? p_->instance() : nullptr)
     {
+        check_parts_written(*p_);
         bool before = !pub->phase.was_started();
         if(pub->phase.start() && before)
             UCX_TRACE(Phase, pub->instance_id, 1);
@@ -176,6 +187,7 @@ bool Publisher::ucx_start(std::uint32_t every, Deadline deadline)
     auto pub = p_ ? p_->instance() : nullptr;
     if(!pub)
         return false;
+    check_parts_written(*p_);
     while(pub->phase.load() == transport::Phase::Before)
     {
         if(pub->holding.load(std::memory_order_acquire) >= every)
@@ -214,6 +226,14 @@ std::span<std::byte> Publisher::lent_ring() const
     if(!pub || !pub->limits.lend_source || pub->phase.load() >= transport::Phase::Finishing)
         return {};
     return {pub->source_base, std::size_t(pub->plan.source_bytes)};
+}
+void Publisher::write_part(std::string_view name, std::span<const std::byte> bytes)
+{
+    if(!p_)
+        throw std::logic_error("moved publisher");
+    if(!p_->instance())
+        throw std::logic_error("no publisher instance: begin has not been called");
+    p_->parts.write(name, bytes);
 }
 Health Publisher::health() const
 {

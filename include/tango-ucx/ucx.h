@@ -38,6 +38,17 @@ enum class Outcome : std::uint8_t
     Cancelled
 };
 
+// A retained part: state beside the frames, such as a flat field, a mask or a run's results,
+// that the device writes at any time and every session receives before the first frame that
+// names it. An array of an element and a shape, or, with max_bytes and no shape, bytes up to
+// that many. Each part counts twice against the publisher's budget and the subscriber's.
+struct PartDescription
+{
+    std::string name; // 1 to 64 letters, digits, '_', '-', '.' or '/'; one per description
+    Element element = Element::U8;
+    std::vector<std::uint64_t> shape;
+    std::uint64_t max_bytes = 0; // nonzero, with an empty shape: bytes up to this many
+};
 struct Description
 {
     Element element = Element::U8;
@@ -45,7 +56,8 @@ struct Description
     std::uint32_t field_bytes = 0;
     std::string field_dtype;
     std::uint64_t max_payload_bytes = 0; // nonzero, with an empty shape: an opaque stream
-    std::string application_text; // the device's own, in UTF-8. Subscribers get it unchanged.
+    std::string application_text;       // the device's own, in UTF-8. Subscribers get it unchanged.
+    std::vector<PartDescription> parts; // at most 16
 };
 struct PublisherLimits
 {
@@ -215,6 +227,12 @@ class Publisher
     // registered with UCX. Empty without lend_source or an instance, and once the instance
     // finishes. Valid until the next begin.
     std::span<std::byte> lent_ring() const;
+    // Writes a retained part the active description declares: a new revision, which every frame
+    // published from here on names. Revisions count from 1 for the life of the Publisher, across
+    // all its parts. A part outlives a series while the next description declares it the same
+    // way, so a device writes one only when it changed. An array part takes all its bytes, a
+    // part of bytes 0 to max_bytes. ucx_start refuses while a declared part was never written.
+    void write_part(std::string_view name, std::span<const std::byte> bytes);
 
   private:
     friend class Slot;

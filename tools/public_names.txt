@@ -12,6 +12,12 @@ Description::field_bytes
 Description::field_dtype
 Description::max_payload_bytes
 Description::application_text
+Description::parts
+PartDescription
+PartDescription::name
+PartDescription::element
+PartDescription::shape
+PartDescription::max_bytes
 PublisherLimits
 PublisherLimits::budget
 PublisherLimits::max_sessions
@@ -29,6 +35,7 @@ Publisher::finish
 Publisher::health
 Publisher::description
 Publisher::lent_ring
+Publisher::write_part
 Slot
 Slot::payload
 Slot::payload_bytes

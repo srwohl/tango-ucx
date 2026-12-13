@@ -388,6 +388,14 @@ struct Record
     }
 };
 
+// One revision of a retained part. Its bytes never change: a write makes a new revision, and
+// whoever still sends or reads the old one keeps it.
+struct PartRevision
+{
+    std::uint64_t number = 0; // 0: none
+    std::shared_ptr<const std::vector<std::byte>> bytes;
+};
+
 // A packed ring: an opaque stream's frames, each placed after the one before it. Positions count
 // every byte since the session began, with the bytes skipped at the ring's end. A frame never
 // straddles the end: it starts at the front. The publisher places each frame and states its

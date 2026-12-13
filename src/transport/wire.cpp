@@ -239,6 +239,15 @@ bool valid_text(std::string_view text)
     return text.size() <= k_max_text &&
            json::parse(dump(json(std::string(text)))).get<std::string>() == text;
 }
+bool valid_part_name(std::string_view name)
+{
+    auto allowed = [](char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '-' || c == '.' || c == '/';
+    };
+    return !name.empty() && name.size() <= k_max_part_name && std::ranges::all_of(name, allowed);
+}
 Status parse(std::string_view doc, StreamMessage &m)
 {
     auto j = parse_json(doc);

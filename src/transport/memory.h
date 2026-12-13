@@ -41,6 +41,10 @@ struct SubscriptionPlan
 };
 
 Sizes sizes_of(const Description &);
+// A retained part's bytes: an array's, or the most a part of bytes has.
+std::uint64_t part_bytes(const PartDescription &);
+// Each part twice: what a description's parts take of a budget. Throws for parts it refuses.
+std::uint64_t parts_charge(const Description &);
 void check_limits(const PublisherLimits &); // what plan_publisher checks without a description
 PublisherPlan plan_publisher(const Description &, const PublisherLimits &,
                              std::uint32_t request_bytes, std::uint64_t max_header);

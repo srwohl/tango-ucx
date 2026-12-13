@@ -131,6 +131,40 @@ struct SourceLog
         return bytes && (!waiting.empty() || !fits(most));
     }
 };
+// The publisher's retained parts, which outlive its instances: the newest revision of each part
+// the active description declares, and the older ones a frame not yet routed may still name. A
+// frame names the newest revision when it is published, and a session gets, of each part, the
+// newest revision up to that one before the frame. The device writes and publishes on its
+// threads and the loop routes, so all but the ID is under `m`.
+struct PartStore
+{
+    std::uint64_t publisher_id = 0; // fixed when the Publisher is made; never 0
+    mutable std::mutex m;
+    std::uint64_t revision = 0; // the revisions written so far, across all parts
+    struct Stored
+    {
+        PartDescription declared;
+        std::uint64_t bytes = 0;             // an array's, or the most a part of bytes has
+        std::vector<PartRevision> revisions; // ascending; empty until the part is first written
+    };
+    std::vector<Stored> parts; // the active description's, in its order
+    // The frames published and not yet routed, as (revision named, frames), ascending.
+    std::deque<std::pair<std::uint64_t, std::uint32_t>> pending;
+
+    // Under m: of part `part`, the newest revision up to `named`, or none.
+    const PartRevision *named(std::size_t part, std::uint64_t named) const;
+    // Under m: drops the revisions no frame still to be routed names. The newest stays.
+    void prune();
+    // The parts of the next description: a part declared the same way keeps its revisions, and
+    // any other is new and unwritten. On the loop, as an instance is made.
+    void declare(const std::vector<PartDescription> &);
+    // A frame is published: the revision it names, which stays pending until routed (routed).
+    std::uint64_t publish();
+    void routed(std::uint64_t named);
+    void write(std::string_view name, std::span<const std::byte>);
+    // The first declared part never written, if any.
+    std::optional<std::string> unwritten() const;
+};
 // A session's receive ring, as the publisher keeps account of it. The publisher keeps two
 // positions per ring, what it sent and what the subscriber credited back, and both only increase.
 // What is between them is still in the subscriber's ring, and the rest is room:
@@ -731,6 +765,7 @@ struct Engine final : Owner, std::enable_shared_from_this<Engine>
     // Fixed at setup: by the constructor, or by the loop before it sets setup_done, which start()
     // waits for.
     PublisherLimits limits;
+    PartStore parts; // its ID is fixed at setup, the rest is shared
     std::unique_ptr<ucp::Context> context;
     std::unique_ptr<ucp::Worker> worker; // the pointer is fixed; the worker is the loop's
     std::uint32_t request_bytes = 0;
